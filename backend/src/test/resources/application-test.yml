@@ -1,0 +1,8 @@
+﻿security:
+  jwt:
+    secret: "MDEyMzQ1Njc4OWFiY2RlZjAxMjM0NTY3ODlhYmNkZWY="
+
+management:
+  health:
+    redis:
+      enabled: false

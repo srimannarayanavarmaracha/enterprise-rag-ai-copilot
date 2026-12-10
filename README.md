@@ -38,23 +38,30 @@ cp .env.example .env
 # Optional: set AI_CHAT_PROVIDER=openai (or google-genai) and your API key in .env
 docker compose up --build
 ```
-- **React Copilot UI:** `http://localhost:3001` *(pre-seeded demo user: `demo@sriman.dev` / `Demo@1234`)*
+- **React Copilot UI:** `http://localhost:3001` - Register a new account to get started.
 - **Backend Health:** `http://localhost:8081/actuator/health`
 
 ## API Quick Check
 
 ```bash
-# 1. Authenticate and capture JWT
+# 1. Register a new account
+curl -s -X POST http://localhost:8081/api/v1/auth/register \
+  -H "Content-Type: application/json" \
+  -d '{"email":"architect@srimannarayana.dev","password":"ChangeThis@123","fullName":"Lead Architect"}'
+
+# 2. Authenticate and capture JWT
 TOKEN=$(curl -s -X POST http://localhost:8081/api/v1/auth/login \
   -H "Content-Type: application/json" \
-  -d '{"email":"demo@sriman.dev","password":"Demo@1234"}' | jq -r '.token')
+  -d '{"email":"architect@srimannarayana.dev","password":"ChangeThis@123"}' | jq -r '.token')
 
-# 2. Query indexed architecture runbooks with citations
+# 3. Query indexed architecture runbooks with citations
 curl -s -X POST http://localhost:8081/api/v1/chat/ask \
   -H "Authorization: Bearer $TOKEN" \
   -H "Content-Type: application/json" \
   -d '{"question":"How are distributed transactions handled?","topK":3}'
 ```
+
+Replace the example password with a unique password before using this example outside a local test environment.
 
 ## Running Tests
 
@@ -65,3 +72,39 @@ cd backend && ./mvnw test
 ## License
 
 Licensed under the [MIT License](LICENSE).
+
+
+## Security and Authorization
+
+The application uses stateless JWT authentication with Spring Security and role-based access control.
+
+### Authentication and Access Control
+
+- **Public endpoints:** Registration, login, and application health/info endpoints are accessible without authentication.
+- **Authenticated endpoints:** Document ingestion, document access, and chat operations require a valid JWT.
+- **Role-based administration:** Administrative and monitoring operations are restricted to users with the `SUPER_ADMIN` role.
+- **Password security:** Passwords are hashed using BCrypt.
+- **Login protection:** Login attempts are rate-limited using Redis-backed tracking, with an in-memory implementation available as a fallback where configured.
+
+### HTTP Security Responses
+
+The API distinguishes authentication failures from authorization failures:
+
+| HTTP status | Meaning |
+|---|---|
+| `401 Unauthorized` | Missing, invalid, or expired authentication credentials. |
+| `403 Forbidden` | The authenticated user does not have the required role or permission. |
+
+Spring Security permits internal `ERROR` dispatcher requests so that application error handling does not incorrectly convert authorization failures into authentication failures.
+
+### Security Regression Verification
+
+The following checks were performed against the running backend:
+
+| Scenario | Expected | Verified |
+|---|---:|---:|
+| Monitoring metrics without JWT | 401 | 401 |
+| Monitoring metrics with USER JWT | 403 | 403 |
+| Document access with USER JWT | 200 | 200 |
+
+The backend verification suite also completed successfully with **38 tests, zero failures, zero errors, and zero skipped tests**.

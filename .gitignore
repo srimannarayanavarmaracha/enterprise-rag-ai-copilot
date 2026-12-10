@@ -7,3 +7,21 @@ dist/
 .project
 .settings/
 .DS_Store
+# Environment variables and secrets
+.env
+.env.*
+!.env.example
+
+# Logs
+*.log
+
+# Local application data
+data/
+
+# Database backups
+*.dump
+*.sql
+*.backup
+
+# TypeScript build metadata
+*.tsbuildinfo

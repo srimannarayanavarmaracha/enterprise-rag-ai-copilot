@@ -37,8 +37,9 @@ server:
 
 security:
   jwt:
-    secret: ${JWT_SECRET:c3JpbWFuLWVudGVycHJpc2UtcmFnLWNvcGlsb3QtMjU2LWJpdC1zZWNyZXQta2V5}
+    secret: ${JWT_SECRET}
     expiration-seconds: 86400
+  trusted-proxy-ip: ${TRUSTED_PROXY_IP:}
 
 management:
   endpoints:

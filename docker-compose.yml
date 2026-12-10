@@ -1,34 +1,60 @@
+
 services:
+  redis:
+    image: redis:7.4.2-alpine
+    command: ["redis-server", "--save", "", "--appendonly", "no"]
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 3s
+      retries: 5
+    networks:
+      - data
+
   postgres:
     image: pgvector/pgvector:pg16
     environment:
       POSTGRES_DB: ragcopilot
       POSTGRES_USER: postgres
-      POSTGRES_PASSWORD: postgres
+      POSTGRES_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be configured}
     ports:
       - "5433:5432"
+    volumes:
+      - postgres_data:/var/lib/postgresql/data
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       timeout: 3s
       retries: 5
+    networks:
+      - data
 
   backend:
     build: ./backend
     ports:
-      - "8081:8081"
+      - "127.0.0.1:8081:8081"
     environment:
       DB_URL: jdbc:postgresql://postgres:5432/ragcopilot
       DB_DRIVER: org.postgresql.Driver
       DB_USER: postgres
-      DB_PASSWORD: postgres
+      DB_PASSWORD: ${DB_PASSWORD:?DB_PASSWORD must be configured}
       AI_CHAT_PROVIDER: ${AI_CHAT_PROVIDER:-none}
       AI_EMBEDDING_PROVIDER: ${AI_EMBEDDING_PROVIDER:-none}
       OPENAI_API_KEY: ${OPENAI_API_KEY:-disabled}
       GEMINI_API_KEY: ${GEMINI_API_KEY:-disabled}
+      JWT_SECRET: ${JWT_SECRET:?JWT_SECRET must be configured}
+      SPRING_DATA_REDIS_HOST: redis
+      SPRING_DATA_REDIS_PORT: 6379
+      TRUSTED_PROXY_IP: 172.30.0.2
     depends_on:
       postgres:
         condition: service_healthy
+      redis:
+        condition: service_healthy
+    networks:
+      proxy:
+        ipv4_address: 172.30.0.3
+      data:
 
   frontend:
     build: ./frontend
@@ -36,3 +62,22 @@ services:
       - "3001:80"
     depends_on:
       - backend
+    networks:
+      proxy:
+        ipv4_address: 172.30.0.2
+
+networks:
+  proxy:
+    driver: bridge
+    ipam:
+      config:
+        - subnet: 172.30.0.0/24
+
+  data:
+    driver: bridge
+    internal: true
+
+volumes:
+  postgres_data:
+    external: true
+    name: ${POSTGRES_VOLUME_NAME:-enterprise-rag-ai-copilot_postgres_data}
