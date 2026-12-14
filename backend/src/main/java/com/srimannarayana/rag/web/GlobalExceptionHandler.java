@@ -3,6 +3,7 @@ package com.srimannarayana.rag.web;
 
 import java.net.URI;
 
+import com.srimannarayana.rag.exception.PayloadTooLargeException;
 import com.srimannarayana.rag.security.LoginRateLimitException;
 import com.srimannarayana.rag.security.LoginRateLimitUnavailableException;
 
@@ -16,6 +17,21 @@ import org.springframework.web.bind.annotation.RestControllerAdvice;
 
 @RestControllerAdvice
 public class GlobalExceptionHandler {
+
+    @ExceptionHandler(PayloadTooLargeException.class)
+    public ProblemDetail handlePayloadTooLarge(
+            PayloadTooLargeException ex
+    ) {
+        ProblemDetail pd = ProblemDetail.forStatusAndDetail(
+                HttpStatus.PAYLOAD_TOO_LARGE,
+                ex.getMessage()
+        );
+
+        pd.setType(URI.create("https://httpstatuses.com/413"));
+        pd.setTitle("Payload Too Large");
+
+        return pd;
+    }
 
     @ExceptionHandler(LoginRateLimitException.class)
     public ResponseEntity<ProblemDetail> handleLoginRateLimit(

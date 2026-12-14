@@ -47,6 +47,7 @@ import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.context.WebApplicationContext;
 
 import com.srimannarayana.rag.domain.UserRole;
+import com.srimannarayana.rag.domain.DocumentChunk;
 import com.srimannarayana.rag.rag.AdminDocumentService;
 import com.srimannarayana.rag.repository.DocumentChunkRepository;
 import com.srimannarayana.rag.repository.KnowledgeDocumentRepository;
@@ -83,6 +84,12 @@ class RagCopilotIntegrationTest {
 
     @Value("${security.jwt.secret}")
     private String testJwtSecret;
+
+    @Value("${rag.http.raw-text-max-body-bytes}")
+    private long rawTextMaxBodyBytes;
+
+    @Value("${rag.ingestion.max-raw-text-bytes}")
+    private long rawTextMaxContentBytes;
 
     private MockMvc mockMvc;
 
@@ -437,6 +444,140 @@ class RagCopilotIntegrationTest {
                             .contains(document.getTitle())));
             assertTrue(knowledgeDocumentRepository.existsById(
                     existingDocumentId));
+        }
+    }
+
+    @Test
+    void shouldAcceptRawTextJsonBodyAtWireByteLimit() throws Exception {
+        String email = "wire-limit-exact-" + UUID.randomUUID()
+                + "@example.test";
+        String title = "wire-limit-exact-" + UUID.randomUUID();
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(title);
+            cleanup.snapshotExistingDocumentIds(title);
+            String token = registerAndGetToken(email, "Wire Limit Exact");
+            byte[] body = rawTextPayloadAtSize(
+                    title,
+                    "small valid content",
+                    rawTextMaxBodyBytes
+            );
+
+            MvcResult result = mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+
+            JsonNode response = objectMapper.readTree(
+                    result.getResponse().getContentAsString());
+            cleanup.trackDocument(response.get("id").asLong());
+        }
+    }
+
+    @Test
+    void shouldRejectRawTextJsonBodyOneByteOverWireLimit()
+            throws Exception {
+        String email = "wire-limit-over-" + UUID.randomUUID()
+                + "@example.test";
+        String title = "wire-limit-over-" + UUID.randomUUID();
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(title);
+            cleanup.snapshotExistingDocumentIds(title);
+            String token = registerAndGetToken(email, "Wire Limit Over");
+            byte[] body = rawTextPayloadAtSize(
+                    title,
+                    "small valid content",
+                    rawTextMaxBodyBytes + 1
+            );
+
+            mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(body))
+                    .andExpect(status().isPayloadTooLarge())
+                    .andExpect(jsonPath("$.status").value(413));
+
+            assertFalse(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).stream()
+                    .anyMatch(document -> title.equals(document.getTitle())));
+        }
+    }
+
+    @Test
+    void shouldAcceptRawTextContentAtUtf8ByteLimit() throws Exception {
+        String email = "content-limit-exact-" + UUID.randomUUID()
+                + "@example.test";
+        String title = "content-limit-exact-" + UUID.randomUUID();
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(title);
+            cleanup.snapshotExistingDocumentIds(title);
+            String token = registerAndGetToken(email, "Content Limit Exact");
+            String content = "é".repeat(
+                    Math.toIntExact(rawTextMaxContentBytes / 2));
+            assertEquals(rawTextMaxContentBytes,
+                    content.getBytes(StandardCharsets.UTF_8).length);
+            String payload = objectMapper.writeValueAsString(Map.of(
+                    "title", title,
+                    "content", content
+            ));
+
+            MvcResult result = mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(payload))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+
+            JsonNode response = objectMapper.readTree(
+                    result.getResponse().getContentAsString());
+            long documentId = response.get("id").asLong();
+            cleanup.trackDocument(documentId);
+            List<DocumentChunk> chunks =
+                    documentChunkRepository
+                            .findByDocumentIdOrderByChunkIndexAsc(documentId);
+            assertEquals(1, chunks.size());
+            assertEquals(content, chunks.get(0).getContent());
+        }
+    }
+
+    @Test
+    void shouldRejectRawTextContentOneUtf8ByteOverLimit()
+            throws Exception {
+        String email = "content-limit-over-" + UUID.randomUUID()
+                + "@example.test";
+        String title = "content-limit-over-" + UUID.randomUUID();
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(title);
+            cleanup.snapshotExistingDocumentIds(title);
+            String token = registerAndGetToken(email, "Content Limit Over");
+            String content = "a".repeat(
+                    Math.toIntExact(rawTextMaxContentBytes - 1)) + "é";
+            assertEquals(rawTextMaxContentBytes + 1,
+                    content.getBytes(StandardCharsets.UTF_8).length);
+            String payload = objectMapper.writeValueAsString(Map.of(
+                    "title", title,
+                    "content", content
+            ));
+
+            mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(payload))
+                    .andExpect(status().isPayloadTooLarge())
+                    .andExpect(jsonPath("$.status").value(413));
+
+            assertFalse(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).stream()
+                    .anyMatch(document -> title.equals(document.getTitle())));
         }
     }
 
@@ -1101,6 +1242,26 @@ class RagCopilotIntegrationTest {
                   "topK": 3
                 }
                 """;
+    }
+
+    private byte[] rawTextPayloadAtSize(
+            String title,
+            String content,
+            long targetBytes
+    ) throws Exception {
+        String json = objectMapper.writeValueAsString(Map.of(
+                "title", title,
+                "content", content
+        ));
+        int jsonBytes = json.getBytes(StandardCharsets.UTF_8).length;
+        if (targetBytes < jsonBytes || targetBytes > Integer.MAX_VALUE) {
+            throw new IllegalArgumentException(
+                    "Requested test body size cannot be represented"
+            );
+        }
+
+        return (json + " ".repeat(Math.toIntExact(targetBytes - jsonBytes)))
+                .getBytes(StandardCharsets.UTF_8);
     }
 
     private void assertProtectedEndpointsReject(String token)

@@ -32,6 +32,21 @@ spring:
   autoconfigure:
     exclude: ${AI_AUTOCONFIG_EXCLUDE:org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration}
 
+# Centralized resource limits. Units are encoded in the property names.
+rag:
+  ingestion:
+    max-title-code-points: 255 # Unicode code points for document titles and uploaded filenames; bounded by the title column.
+    max-raw-text-bytes: 262144 # UTF-8 bytes in decoded raw-text content.
+    max-pdf-pages: 500 # Maximum number of PDF pages.
+    max-extracted-text-bytes: 15728640 # UTF-8 bytes extracted from a PDF.
+    max-chunks: 500 # Maximum chunks created for one document.
+    chunk-size-words: 120 # Words per chunk; preserves current chunking behavior.
+    chunk-overlap-words: 25 # Overlapping words; preserves current chunking behavior.
+  http:
+    raw-text-max-body-bytes: 2097152 # Wire bytes for raw-text JSON requests.
+  chat:
+    max-question-code-points: 512 # Provisional Unicode code-point limit.
+
 server:
   port: ${SERVER_PORT:8081}
 
