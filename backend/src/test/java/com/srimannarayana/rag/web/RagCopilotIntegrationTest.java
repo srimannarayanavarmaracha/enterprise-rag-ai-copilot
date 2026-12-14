@@ -4,31 +4,54 @@ package com.srimannarayana.rag.web;
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.patch;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.multipart;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
+import java.nio.charset.StandardCharsets;
+import java.time.Instant;
+import java.util.ArrayList;
+import java.util.Date;
+import java.util.HashMap;
+import java.util.HashSet;
+import java.util.List;
 import java.util.Map;
+import java.util.Set;
 import java.util.UUID;
+
+import javax.crypto.SecretKey;
+
+import io.jsonwebtoken.ExpiredJwtException;
+import io.jsonwebtoken.Jwts;
+import io.jsonwebtoken.io.Decoders;
+import io.jsonwebtoken.security.Keys;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.boot.test.context.SpringBootTest;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.ActiveProfiles;
 import org.springframework.test.web.servlet.MockMvc;
 import org.springframework.test.web.servlet.MvcResult;
+import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilder;
+import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
+import org.springframework.mock.web.MockMultipartFile;
 import org.springframework.web.context.WebApplicationContext;
 
 import com.srimannarayana.rag.domain.UserRole;
+import com.srimannarayana.rag.rag.AdminDocumentService;
 import com.srimannarayana.rag.repository.DocumentChunkRepository;
 import com.srimannarayana.rag.repository.KnowledgeDocumentRepository;
 import com.srimannarayana.rag.repository.UserAccountRepository;
+import com.srimannarayana.rag.security.JwtService;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -51,6 +74,15 @@ class RagCopilotIntegrationTest {
 
     @Autowired
     private DocumentChunkRepository documentChunkRepository;
+
+    @Autowired
+    private JwtService jwtService;
+
+    @Autowired
+    private AdminDocumentService adminDocumentService;
+
+    @Value("${security.jwt.secret}")
+    private String testJwtSecret;
 
     private MockMvc mockMvc;
 
@@ -284,6 +316,178 @@ class RagCopilotIntegrationTest {
         mockMvc.perform(get("/api/v1/documents")
                         .header("Authorization", "Bearer not-a-valid-jwt"))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedChatAskRequests() throws Exception {
+
+        mockMvc.perform(post("/api/v1/chat/ask")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatAskPayload()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectMalformedBearerTokenOnChatAsk() throws Exception {
+
+        mockMvc.perform(post("/api/v1/chat/ask")
+                        .header("Authorization", "Bearer not-a-valid-jwt")
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatAskPayload()))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRejectExpiredJwtForChatAndDocumentEndpoints()
+            throws Exception {
+
+        String email = "expired-token-" + UUID.randomUUID()
+                + "@example.test";
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            registerAndGetToken(email, "Expired Token User");
+            assertTrue(userAccountRepository.existsByEmail(email));
+
+            String token = expiredTokenFor(email);
+
+            assertThrows(
+                    ExpiredJwtException.class,
+                    () -> Jwts.parser()
+                            .verifyWith(testSigningKey())
+                            .build()
+                            .parseSignedClaims(token)
+            );
+
+            assertProtectedEndpointsReject(token);
+        }
+    }
+
+    @Test
+    void shouldRejectValidJwtForUnknownAccount()
+            throws Exception {
+
+        String unknownEmail = "unknown-account-" + UUID.randomUUID()
+                + "@example.test";
+
+        assertFalse(userAccountRepository.existsByEmail(unknownEmail));
+
+        String token = jwtService.generateToken(unknownEmail, UserRole.USER);
+
+        assertTrue(jwtService.isValid(token));
+        assertProtectedEndpointsReject(token);
+    }
+
+    @Test
+    void shouldRejectPreviouslyIssuedJwtAfterAccountDeletion()
+            throws Exception {
+
+        String email = "deleted-account-" + UUID.randomUUID()
+                + "@example.test";
+        String token = registerAndGetToken(email, "Deleted Account User");
+
+        var user = userAccountRepository.findByEmail(email).orElseThrow();
+        userAccountRepository.delete(user);
+        userAccountRepository.flush();
+
+        assertFalse(userAccountRepository.existsByEmail(email));
+        assertProtectedEndpointsReject(token);
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedAndMalformedDocumentMutations()
+            throws Exception {
+
+        String ownerEmail = "mutation-owner-" + UUID.randomUUID()
+                + "@example.test";
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(ownerEmail);
+            String ownerToken = registerAndGetToken(
+                    ownerEmail,
+                    "Mutation Owner"
+            );
+            String existingDocumentTitle =
+                    "protected-before-rejected-delete-" + UUID.randomUUID();
+            cleanup.trackDocumentTitle(existingDocumentTitle);
+            cleanup.snapshotExistingDocumentIds(existingDocumentTitle);
+            Long existingDocumentId = ingestDocument(
+                    ownerToken,
+                    existingDocumentTitle,
+                    "This document must remain after rejected deletion."
+            );
+            cleanup.trackDocument(existingDocumentId);
+
+            List<String> attemptedDocumentTitles = new ArrayList<>();
+
+            assertDocumentMutationsUnauthorized(
+                    null,
+                    existingDocumentId,
+                    attemptedDocumentTitles,
+                    cleanup
+            );
+            assertDocumentMutationsUnauthorized(
+                    "Bearer not-a-valid-jwt",
+                    existingDocumentId,
+                    attemptedDocumentTitles,
+                    cleanup
+            );
+
+            assertFalse(knowledgeDocumentRepository.findAll().stream()
+                    .anyMatch(document -> attemptedDocumentTitles
+                            .contains(document.getTitle())));
+            assertTrue(knowledgeDocumentRepository.existsById(
+                    existingDocumentId));
+        }
+    }
+
+    @Test
+    void shouldDeriveDocumentOwnershipFromAuthenticatedUser()
+            throws Exception {
+
+        String userAEmail = "owner-a-" + UUID.randomUUID()
+                + "@example.test";
+        String userBEmail = "owner-b-" + UUID.randomUUID()
+                + "@example.test";
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(userAEmail);
+            cleanup.trackUser(userBEmail);
+            String userAToken = registerAndGetToken(userAEmail, "Owner A");
+            String userBToken = registerAndGetToken(userBEmail, "Owner B");
+
+            String title = "ownership-spoof-" + UUID.randomUUID() + ".txt";
+            cleanup.trackDocumentTitle(title);
+            cleanup.snapshotExistingDocumentIds(title);
+            String payload = objectMapper.writeValueAsString(Map.of(
+                    "title", title,
+                    "content", "Ownership must come from the authenticated user.",
+                    "uploadedBy", userBEmail
+            ));
+
+            MvcResult result = mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + userAToken)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(payload))
+                    .andExpect(status().isCreated())
+                    .andReturn();
+
+            JsonNode response = objectMapper.readTree(
+                    result.getResponse().getContentAsString()
+            );
+            long documentId = response.get("id").asLong();
+            cleanup.trackDocument(documentId);
+            var savedDocument = knowledgeDocumentRepository
+                    .findById(documentId)
+                    .orElseThrow();
+
+            assertEquals(userAEmail, savedDocument.getUploadedBy());
+            assertFalse(userBEmail.equals(savedDocument.getUploadedBy()));
+            mockMvc.perform(get("/api/v1/documents")
+                            .header("Authorization", "Bearer " + userBToken))
+                    .andExpect(status().isOk())
+                    .andExpect(jsonPath("$[*].title")
+                            .value(org.hamcrest.Matchers.not(
+                                    org.hamcrest.Matchers.hasItem(title))));
+        }
     }
 
     // =====================================================
@@ -873,6 +1077,188 @@ class RagCopilotIntegrationTest {
         user.setRole(role);
 
         userAccountRepository.save(user);
+    }
+
+    private void deleteTestDocument(Long documentId) {
+        if (documentId == null
+                || !knowledgeDocumentRepository.existsById(documentId)) {
+            return;
+        }
+
+        adminDocumentService.deleteDocument(documentId);
+    }
+
+    private void deleteTestUser(String email) {
+        userAccountRepository.findByEmail(email)
+                .ifPresent(userAccountRepository::delete);
+        userAccountRepository.flush();
+    }
+
+    private String chatAskPayload() {
+        return """
+                {
+                  "question": "What does my knowledge base contain?",
+                  "topK": 3
+                }
+                """;
+    }
+
+    private void assertProtectedEndpointsReject(String token)
+            throws Exception {
+
+        mockMvc.perform(post("/api/v1/chat/ask")
+                        .header("Authorization", "Bearer " + token)
+                        .contentType(MediaType.APPLICATION_JSON)
+                        .content(chatAskPayload()))
+                .andExpect(status().isUnauthorized());
+
+        mockMvc.perform(get("/api/v1/documents")
+                        .header("Authorization", "Bearer " + token))
+                .andExpect(status().isUnauthorized());
+    }
+
+    private void assertDocumentMutationsUnauthorized(
+            String authorization,
+            Long existingDocumentId,
+            List<String> attemptedDocumentTitles,
+            TestDataCleanup cleanup
+    ) throws Exception {
+
+        String textTitle = "rejected-text-" + UUID.randomUUID();
+        String uploadFilename = "rejected-upload-" + UUID.randomUUID() + ".txt";
+        attemptedDocumentTitles.add(textTitle);
+        attemptedDocumentTitles.add(uploadFilename);
+        cleanup.trackDocumentTitle(textTitle);
+        cleanup.trackDocumentTitle(uploadFilename);
+
+        MockHttpServletRequestBuilder textRequest = post(
+                        "/api/v1/documents/text")
+                .contentType(MediaType.APPLICATION_JSON)
+                .content(objectMapper.writeValueAsString(Map.of(
+                        "title", textTitle,
+                        "content", "This request must not create a document."
+                )));
+        MockMultipartHttpServletRequestBuilder uploadRequest = multipart(
+                        "/api/v1/documents/upload")
+                .file(new MockMultipartFile(
+                        "file",
+                        uploadFilename,
+                        "text/plain",
+                        "This upload must not create a document."
+                                .getBytes(StandardCharsets.UTF_8)
+                ));
+        MockHttpServletRequestBuilder deleteRequest = delete(
+                "/api/v1/documents/{id}", existingDocumentId);
+
+        if (authorization != null) {
+            textRequest.header("Authorization", authorization);
+            uploadRequest.header("Authorization", authorization);
+            deleteRequest.header("Authorization", authorization);
+        }
+
+        cleanup.snapshotExistingDocumentIds(textTitle);
+        mockMvc.perform(textRequest).andExpect(status().isUnauthorized());
+        cleanup.snapshotExistingDocumentIds(uploadFilename);
+        mockMvc.perform(uploadRequest).andExpect(status().isUnauthorized());
+        mockMvc.perform(deleteRequest).andExpect(status().isUnauthorized());
+    }
+
+    private class TestDataCleanup implements AutoCloseable {
+
+        private final List<String> userEmails = new ArrayList<>();
+        private final List<Long> documentIds = new ArrayList<>();
+        private final List<String> documentTitles = new ArrayList<>();
+        private final Map<String, Set<Long>> preExistingDocumentIdsByTitle =
+                new HashMap<>();
+
+        void trackUser(String email) {
+            userEmails.add(email);
+        }
+
+        void trackDocument(Long id) {
+            if (id != null) {
+                documentIds.add(id);
+            }
+        }
+
+        void trackDocumentTitle(String title) {
+            documentTitles.add(title);
+        }
+
+        void snapshotExistingDocumentIds(String title) {
+            Set<Long> existingIds = new HashSet<>();
+            for (var document : knowledgeDocumentRepository.findAll()) {
+                if (title.equals(document.getTitle())) {
+                    existingIds.add(document.getId());
+                }
+            }
+            preExistingDocumentIdsByTitle.put(title, existingIds);
+        }
+
+        @Override
+        public void close() {
+            RuntimeException cleanupFailure = null;
+            List<Long> idsToDelete = new ArrayList<>(documentIds);
+
+            try {
+                for (var document : knowledgeDocumentRepository.findAll()) {
+                    Set<Long> preExistingIds =
+                            preExistingDocumentIdsByTitle.getOrDefault(
+                                    document.getTitle(), Set.of());
+                    if (documentTitles.contains(document.getTitle())
+                            && !preExistingIds.contains(document.getId())
+                            && !idsToDelete.contains(document.getId())) {
+                        idsToDelete.add(document.getId());
+                    }
+                }
+            } catch (RuntimeException exception) {
+                cleanupFailure = exception;
+            }
+
+            for (Long id : idsToDelete) {
+                try {
+                    deleteTestDocument(id);
+                } catch (RuntimeException exception) {
+                    if (cleanupFailure == null) {
+                        cleanupFailure = exception;
+                    } else {
+                        cleanupFailure.addSuppressed(exception);
+                    }
+                }
+            }
+
+            for (String email : userEmails) {
+                try {
+                    deleteTestUser(email);
+                } catch (RuntimeException exception) {
+                    if (cleanupFailure == null) {
+                        cleanupFailure = exception;
+                    } else {
+                        cleanupFailure.addSuppressed(exception);
+                    }
+                }
+            }
+
+            if (cleanupFailure != null) {
+                throw cleanupFailure;
+            }
+        }
+    }
+
+    private String expiredTokenFor(String subject) {
+        Instant now = Instant.now();
+
+        return Jwts.builder()
+                .subject(subject)
+                .claim("role", UserRole.USER.name())
+                .issuedAt(Date.from(now.minusSeconds(120)))
+                .expiration(Date.from(now.minusSeconds(60)))
+                .signWith(testSigningKey())
+                .compact();
+    }
+
+    private SecretKey testSigningKey() {
+        return Keys.hmacShaKeyFor(Decoders.BASE64.decode(testJwtSecret));
     }
 
     private String registrationPayload(
