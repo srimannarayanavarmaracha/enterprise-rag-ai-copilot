@@ -1,8 +1,10 @@
 
 package com.srimannarayana.rag.rag;
 
+import com.srimannarayana.rag.config.RagLimitsProperties;
 import com.srimannarayana.rag.domain.DocumentChunk;
 import com.srimannarayana.rag.domain.KnowledgeDocument;
+import com.srimannarayana.rag.exception.PayloadTooLargeException;
 import com.srimannarayana.rag.repository.DocumentChunkRepository;
 import com.srimannarayana.rag.repository.KnowledgeDocumentRepository;
 
@@ -22,9 +24,6 @@ import org.springframework.web.multipart.MultipartFile;
 @Service
 public class DocumentIngestionService {
 
-    private static final int CHUNK_SIZE = 120;
-    private static final int CHUNK_OVERLAP = 25;
-
     private static final String PDF_CONTENT_TYPE = "application/pdf";
     private static final String TEXT_CONTENT_TYPE = "text/plain";
 
@@ -32,17 +31,20 @@ public class DocumentIngestionService {
     private final DocumentChunkRepository chunkRepository;
     private final TextChunker chunker;
     private final HybridRetrievalService retrievalService;
+    private final RagLimitsProperties limits;
 
     public DocumentIngestionService(
             KnowledgeDocumentRepository documentRepository,
             DocumentChunkRepository chunkRepository,
             TextChunker chunker,
-            HybridRetrievalService retrievalService
+            HybridRetrievalService retrievalService,
+            RagLimitsProperties limits
     ) {
         this.documentRepository = documentRepository;
         this.chunkRepository = chunkRepository;
         this.chunker = chunker;
         this.retrievalService = retrievalService;
+        this.limits = limits;
     }
 
     // =========================
@@ -209,10 +211,25 @@ public class DocumentIngestionService {
 
         validateOwner(uploadedBy);
 
+        int chunkSizeWords = limits.ingestion().chunkSizeWords();
+        int chunkOverlapWords = limits.ingestion().chunkOverlapWords();
+        long chunkCount = chunker.countChunks(
+                text,
+                chunkSizeWords,
+                chunkOverlapWords
+        );
+
+        if (chunkCount > limits.ingestion().maxChunks()) {
+            throw new PayloadTooLargeException(
+                    "Document exceeds the maximum of "
+                            + limits.ingestion().maxChunks() + " chunks"
+            );
+        }
+
         List<String> chunks = chunker.chunk(
                 text,
-                CHUNK_SIZE,
-                CHUNK_OVERLAP
+                chunkSizeWords,
+                chunkOverlapWords
         );
 
         if (chunks.isEmpty()) {

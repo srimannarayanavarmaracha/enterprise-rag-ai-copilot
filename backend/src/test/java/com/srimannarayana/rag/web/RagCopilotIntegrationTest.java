@@ -91,6 +91,15 @@ class RagCopilotIntegrationTest {
     @Value("${rag.ingestion.max-raw-text-bytes}")
     private long rawTextMaxContentBytes;
 
+    @Value("${rag.ingestion.max-chunks}")
+    private int maxChunks;
+
+    @Value("${rag.ingestion.chunk-size-words}")
+    private int chunkSizeWords;
+
+    @Value("${rag.ingestion.chunk-overlap-words}")
+    private int chunkOverlapWords;
+
     private MockMvc mockMvc;
 
     @BeforeEach
@@ -578,6 +587,100 @@ class RagCopilotIntegrationTest {
             assertFalse(knowledgeDocumentRepository
                     .findAllByUploadedByOrderByCreatedAtDesc(email).stream()
                     .anyMatch(document -> title.equals(document.getTitle())));
+        }
+    }
+
+    @Test
+    void shouldAcceptRawTextAtMaximumChunkCount() throws Exception {
+        String email = "chunk-limit-exact-" + UUID.randomUUID()
+                + "@example.test";
+        String title = "chunk-limit-exact-" + UUID.randomUUID();
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(title);
+            cleanup.snapshotExistingDocumentIds(title);
+            String token = registerAndGetToken(email, "Chunk Limit Exact");
+            String content = wordsForChunkCount(maxChunks);
+
+            MvcResult result = mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "title", title,
+                                    "content", content
+                            ))))
+                    .andExpect(status().isCreated())
+                    .andExpect(jsonPath("$.chunkCount").value(maxChunks))
+                    .andReturn();
+
+            long documentId = objectMapper.readTree(
+                    result.getResponse().getContentAsString())
+                    .get("id").asLong();
+            cleanup.trackDocument(documentId);
+            assertEquals(maxChunks, documentChunkRepository
+                    .findByDocumentIdOrderByChunkIndexAsc(documentId).size());
+        }
+    }
+
+    @Test
+    void shouldRejectRawTextAboveMaximumChunkCountWithoutPersistence()
+            throws Exception {
+        String email = "chunk-limit-over-" + UUID.randomUUID()
+                + "@example.test";
+        String title = "chunk-limit-over-" + UUID.randomUUID();
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(title);
+            cleanup.snapshotExistingDocumentIds(title);
+            String token = registerAndGetToken(email, "Chunk Limit Over");
+
+            mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "title", title,
+                                    "content", wordsForChunkCount(maxChunks + 1)
+                            ))))
+                    .andExpect(status().isPayloadTooLarge())
+                    .andExpect(jsonPath("$.status").value(413));
+
+            assertFalse(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).stream()
+                    .anyMatch(document -> title.equals(document.getTitle())));
+        }
+    }
+
+    @Test
+    void shouldRejectOversizedTextUploadByMaximumChunkCount()
+            throws Exception {
+        String email = "chunk-upload-over-" + UUID.randomUUID()
+                + "@example.test";
+        String filename = "chunk-upload-over-" + UUID.randomUUID() + ".txt";
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(filename);
+            cleanup.snapshotExistingDocumentIds(filename);
+            String token = registerAndGetToken(email, "Chunk Upload Over");
+            MockMultipartFile file = new MockMultipartFile(
+                    "file",
+                    filename,
+                    "text/plain",
+                    wordsForChunkCount(maxChunks + 1)
+                            .getBytes(StandardCharsets.UTF_8)
+            );
+
+            mockMvc.perform(multipart("/api/v1/documents/upload")
+                            .file(file)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isPayloadTooLarge())
+                    .andExpect(jsonPath("$.status").value(413));
+
+            assertFalse(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).stream()
+                    .anyMatch(document -> filename.equals(document.getTitle())));
         }
     }
 
@@ -1262,6 +1365,12 @@ class RagCopilotIntegrationTest {
 
         return (json + " ".repeat(Math.toIntExact(targetBytes - jsonBytes)))
                 .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private String wordsForChunkCount(int requestedChunks) {
+        int step = chunkSizeWords - chunkOverlapWords;
+        int wordCount = chunkSizeWords + (requestedChunks - 1) * step;
+        return "word ".repeat(wordCount - 1) + "word";
     }
 
     private void assertProtectedEndpointsReject(String token)
