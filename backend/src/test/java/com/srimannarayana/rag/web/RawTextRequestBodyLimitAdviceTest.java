@@ -99,7 +99,7 @@ class RawTextRequestBodyLimitAdviceTest {
         Object body = advice.afterBodyRead(
                 new DocumentController.TextDocumentRequest(
                         "title",
-                        "é".repeat(8)
+                        "\u00E9".repeat(8)
                 ),
                 message(new byte[0], null, new AtomicInteger()),
                 rawTextRequestParameter(),
@@ -117,7 +117,7 @@ class RawTextRequestBodyLimitAdviceTest {
                 () -> advice.afterBodyRead(
                         new DocumentController.TextDocumentRequest(
                                 "title",
-                                "a".repeat(15) + "é"
+                                "a".repeat(15) + "Ã©"
                         ),
                         message(new byte[0], null, new AtomicInteger()),
                         rawTextRequestParameter(),
@@ -204,9 +204,9 @@ class RawTextRequestBodyLimitAdviceTest {
     private static RagLimitsProperties testLimits() {
         return new RagLimitsProperties(
                 new RagLimitsProperties.Ingestion(
-                        255, BODY_LIMIT, 500, 15728640, 500, 120, 25),
-                new RagLimitsProperties.Http(BODY_LIMIT),
-                new RagLimitsProperties.Chat(512)
+                        255, BODY_LIMIT, 500, 15728640, 500, 8192, 4, 2, 120, 25),
+                new RagLimitsProperties.Http(BODY_LIMIT, 15728640, 16777216, 2),
+                new RagLimitsProperties.Chat(512, 4, 16384)
         );
     }
 

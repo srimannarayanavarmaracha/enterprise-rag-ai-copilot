@@ -27,6 +27,9 @@ public record RagLimitsProperties(
             @Positive int maxPdfPages,
             @Positive long maxExtractedTextBytes,
             @Positive int maxChunks,
+            @Positive @Max(8192) int maxChunkBytes,
+            @Positive @Max(16) int maxConcurrentIngestions,
+            @Positive @Max(8) int maxConcurrentPdfIngestions,
             @Positive int chunkSizeWords,
             @PositiveOrZero int chunkOverlapWords
     ) {
@@ -38,10 +41,20 @@ public record RagLimitsProperties(
     }
 
     public record Http(
-            @Positive @Max(16777216L) long rawTextMaxBodyBytes
-    ) {}
+            @Positive @Max(16777216L) long rawTextMaxBodyBytes,
+            @Positive @Max(15728640L) long multipartMaxFileBytes,
+            @Positive @Max(16777216L) long multipartMaxRequestBytes,
+            @Positive @Max(16) int maxConcurrentMultipartRequests
+    ) {
+        @AssertTrue(message = "multipart request limit must be at least the file limit")
+        public boolean isMultipartRequestAtLeastMaxFile() {
+            return multipartMaxRequestBytes >= multipartMaxFileBytes;
+        }
+    }
 
     public record Chat(
-            @Positive int maxQuestionCodePoints
+            @Positive int maxQuestionCodePoints,
+            @Positive @Max(32) int maxConcurrentRequests,
+            @Positive @Max(65536) long maxRequestBodyBytes
     ) {}
 }

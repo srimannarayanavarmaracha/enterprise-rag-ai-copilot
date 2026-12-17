@@ -1,8 +1,11 @@
 package com.srimannarayana.rag.rag;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertNotNull;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.anyInt;
+import static org.mockito.ArgumentMatchers.anyLong;
 import static org.mockito.ArgumentMatchers.anyString;
 import static org.mockito.Mockito.mock;
 import static org.mockito.Mockito.times;
@@ -18,6 +21,7 @@ import com.srimannarayana.rag.repository.DocumentChunkRepository;
 import com.srimannarayana.rag.repository.KnowledgeDocumentRepository;
 
 import java.nio.charset.StandardCharsets;
+import java.nio.file.Path;
 
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -33,6 +37,8 @@ class DocumentIngestionServiceTest {
             mock(DocumentChunkRepository.class);
     private final HybridRetrievalService retrievalService =
             mock(HybridRetrievalService.class);
+    private final BoundedPdfTextExtractor pdfTextExtractor =
+            mock(BoundedPdfTextExtractor.class);
 
     private final DocumentIngestionService ingestionService =
             new DocumentIngestionService(
@@ -40,7 +46,10 @@ class DocumentIngestionServiceTest {
                     chunkRepository,
                     new TextChunker(),
                     retrievalService,
-                    testLimits()
+                    testLimits(),
+                    pdfTextExtractor,
+                    new IngestionCapacityLimiter(testLimits()),
+                    new PdfIngestionLimiter(testLimits())
             );
 
     @BeforeEach
@@ -86,6 +95,36 @@ class DocumentIngestionServiceTest {
     }
 
     @Test
+    void enforcesUtf8ChunkByteLimitBeforeEmbeddingOrPersistence() {
+        assertThrows(PayloadTooLargeException.class,
+                () -> ingestionService.ingestRawText(
+                        "large-token.txt", "x".repeat(8193), "owner@example.test"));
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+    }
+
+    @Test
+    void acceptsChunkAtUtf8ByteLimit() {
+        KnowledgeDocument document = ingestionService.ingestRawText(
+                "boundary-token.txt", "x".repeat(8192), "owner@example.test");
+        assertEquals(1, document.getChunkCount());
+        verify(retrievalService).embed("x".repeat(8192));
+    }
+
+    @Test
+    void measuresChunkBoundaryUsingUtf8Bytes() {
+        String exact = "\u00E9".repeat(4096);
+        assertEquals(8192, exact.getBytes(StandardCharsets.UTF_8).length);
+        assertEquals(1, ingestionService.ingestRawText(
+                "multibyte-boundary.txt", exact, "owner@example.test")
+                .getChunkCount());
+
+        String over = exact + "a";
+        assertThrows(PayloadTooLargeException.class,
+                () -> ingestionService.ingestRawText(
+                        "multibyte-over.txt", over, "owner@example.test"));
+    }
+
+    @Test
     void rejectsOverLimitTextFileBeforeEmbeddingOrPersistence()
             throws Exception {
         MockMultipartFile file = new MockMultipartFile(
@@ -108,6 +147,19 @@ class DocumentIngestionServiceTest {
     }
 
     @Test
+    void rejectedPdfDoesNotReachEmbeddingOrPersistence() throws Exception {
+        when(pdfTextExtractor.extract(any(Path.class), anyInt(), anyLong()))
+                .thenThrow(new PayloadTooLargeException("PDF limit exceeded"));
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "limited.pdf", "application/pdf",
+                "%PDF-1.7".getBytes(StandardCharsets.US_ASCII));
+
+        assertThrows(PayloadTooLargeException.class,
+                () -> ingestionService.ingestFile(file, "owner@example.test"));
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+    }
+
+    @Test
     void storesConfiguredChunkCountOnDocument() {
         ArgumentCaptor<KnowledgeDocument> documentCaptor =
                 ArgumentCaptor.forClass(KnowledgeDocument.class);
@@ -122,6 +174,111 @@ class DocumentIngestionServiceTest {
         assertEquals(1, documentCaptor.getValue().getChunkCount());
     }
 
+    @Test
+    void acceptsTitleAt255UnicodeCodePointsIncludingSupplementaryCharacters() {
+        String emoji = new String(Character.toChars(0x1F600));
+        String title = emoji.repeat(255);
+
+        KnowledgeDocument document = ingestionService.ingestRawText(
+                title,
+                "small document",
+                "owner@example.test"
+        );
+
+        assertEquals(255, document.getTitle().codePointCount(0,
+                document.getTitle().length()));
+    }
+
+    @Test
+    void acceptsFilenameAt255CodePointsWithSupplementaryCharacters()
+            throws Exception {
+        String emoji = new String(Character.toChars(0x1F600));
+        String filename = emoji.repeat(251) + ".txt";
+        MockMultipartFile file = new MockMultipartFile(
+                "file", filename, "text/plain", "valid content".getBytes(
+                        StandardCharsets.UTF_8));
+
+        KnowledgeDocument document = ingestionService.ingestFile(
+                file, "owner@example.test");
+
+        assertEquals(255, document.getTitle().codePointCount(
+                0, document.getTitle().length()));
+    }
+
+    @Test
+    void rejectsTitleAt256CodePointsBeforeEmbeddingOrPersistence() {
+        assertThrows(IllegalArgumentException.class,
+                () -> ingestionService.ingestRawText(
+                        "x".repeat(256), "small document", "owner@example.test"));
+
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+    }
+
+    @Test
+    void rejectsUnpairedHighAndLowSurrogatesInTitle() {
+        for (String invalid : new String[]{
+                String.valueOf((char) 0xD800),
+                String.valueOf((char) 0xDC00)}) {
+            assertThrows(IllegalArgumentException.class,
+                    () -> ingestionService.ingestRawText(
+                            invalid, "small document", "owner@example.test"));
+        }
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+    }
+
+    @Test
+    void acceptsValidUtf8TextFile() throws Exception {
+        MockMultipartFile file = new MockMultipartFile(
+                "file", "valid-Ã©.txt", "text/plain",
+                "cafÃ© content".getBytes(StandardCharsets.UTF_8));
+
+        KnowledgeDocument document = ingestionService.ingestFile(
+                file, "owner@example.test");
+
+        assertNotNull(document);
+        verify(retrievalService).embed("cafÃ© content");
+    }
+
+    @Test
+    void rejectsMalformedAndTruncatedUtf8BeforeEmbeddingOrPersistence() {
+        for (byte[] invalid : new byte[][]{
+                {(byte) 0xC3, 0x28},
+                {(byte) 0xE2, (byte) 0x82}}) {
+            MockMultipartFile file = new MockMultipartFile(
+                    "file", "invalid.txt", "text/plain", invalid);
+            assertThrows(IllegalArgumentException.class,
+                    () -> ingestionService.ingestFile(file, "owner@example.test"));
+        }
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+    }
+
+    @Test
+    void rejectsFilenameOverLimitBeforeReadingFile() throws Exception {
+        MockMultipartFile file = mock(MockMultipartFile.class);
+        when(file.isEmpty()).thenReturn(false);
+        when(file.getOriginalFilename()).thenReturn("x".repeat(256) + ".txt");
+
+        assertThrows(IllegalArgumentException.class,
+                () -> ingestionService.ingestFile(file, "owner@example.test"));
+        verify(file, org.mockito.Mockito.never()).getBytes();
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+    }
+
+    @Test
+    void rejectsUnpairedSurrogatesInFilenameBeforeReadingFile() throws Exception {
+        for (char surrogate : new char[]{(char) 0xD800, (char) 0xDC00}) {
+            MockMultipartFile file = mock(MockMultipartFile.class);
+            when(file.isEmpty()).thenReturn(false);
+            when(file.getOriginalFilename()).thenReturn(
+                    String.valueOf(surrogate) + ".txt");
+
+            assertThrows(IllegalArgumentException.class,
+                    () -> ingestionService.ingestFile(file, "owner@example.test"));
+            verify(file, org.mockito.Mockito.never()).getBytes();
+        }
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+    }
+
     private String words(int count) {
         return "word ".repeat(count - 1) + "word";
     }
@@ -129,9 +286,60 @@ class DocumentIngestionServiceTest {
     private static RagLimitsProperties testLimits() {
         return new RagLimitsProperties(
                 new RagLimitsProperties.Ingestion(
-                        255, 262144, 500, 15728640, 500, 120, 25),
-                new RagLimitsProperties.Http(2097152),
-                new RagLimitsProperties.Chat(512)
+                        255, 262144, 500, 15728640, 500, 8192, 4, 2, 120, 25),
+                new RagLimitsProperties.Http(2097152, 15728640, 16777216, 2),
+                new RagLimitsProperties.Chat(512, 4, 16384)
         );
+    }
+
+    @Test
+    void rejectsRawTextAboveConfiguredByteLimit() {
+        String oversizedContent = "x".repeat(262_145);
+
+        PayloadTooLargeException exception =
+                org.junit.jupiter.api.Assertions.assertThrows(
+                        PayloadTooLargeException.class,
+                        () -> ingestionService.ingestRawText(
+                                "oversized.txt",
+                                oversizedContent,
+                                "owner@example.test"
+                        )
+                );
+
+        if (exception.getMessage() == null
+                || !exception.getMessage().contains("Raw-text content")) {
+            throw new AssertionError(
+                    "Expected the raw-text byte limit to reject the content"
+            );
+        }
+    }
+
+    @Test
+    void rejectsOversizedTxtBeforeReadingFileBytes() throws Exception {
+        org.springframework.web.multipart.MultipartFile file =
+                org.mockito.Mockito.mock(
+                        org.springframework.web.multipart.MultipartFile.class
+                );
+
+        org.mockito.Mockito.when(file.isEmpty()).thenReturn(false);
+        org.mockito.Mockito.when(file.getOriginalFilename())
+                .thenReturn("oversized.txt");
+        org.mockito.Mockito.when(file.getContentType())
+                .thenReturn("text/plain");
+        org.mockito.Mockito.when(file.getSize())
+                .thenReturn(262_145L);
+
+        org.junit.jupiter.api.Assertions.assertThrows(
+                PayloadTooLargeException.class,
+                () -> ingestionService.ingestFile(
+                        file,
+                        "owner@example.test"
+                )
+        );
+
+        org.mockito.Mockito.verify(
+                file,
+                org.mockito.Mockito.never()
+        ).getBytes();
     }
 }

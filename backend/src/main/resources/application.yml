@@ -15,8 +15,8 @@ spring:
     open-in-view: false
   servlet:
     multipart:
-      max-file-size: 15MB
-      max-request-size: 15MB
+      max-file-size: ${rag.http.multipart-max-file-bytes}B
+      max-request-size: ${rag.http.multipart-max-request-bytes}B
   ai:
     model:
       chat: ${AI_CHAT_PROVIDER:none}
@@ -40,12 +40,20 @@ rag:
     max-pdf-pages: 500 # Maximum number of PDF pages.
     max-extracted-text-bytes: 15728640 # UTF-8 bytes extracted from a PDF.
     max-chunks: 500 # Maximum chunks created for one document.
+    max-chunk-bytes: 8192 # Maximum UTF-8 bytes passed to the embedding provider per chunk.
+    max-concurrent-ingestions: 4 # Maximum active document ingestion pipelines per application instance.
+    max-concurrent-pdf-ingestions: 2 # Concurrent PDF parse/embedding pipelines per application instance.
     chunk-size-words: 120 # Words per chunk; preserves current chunking behavior.
     chunk-overlap-words: 25 # Overlapping words; preserves current chunking behavior.
   http:
     raw-text-max-body-bytes: 2097152 # Wire bytes for raw-text JSON requests.
+    multipart-max-file-bytes: 15728640 # Maximum uploaded file size in bytes (15 MiB).
+    multipart-max-request-bytes: 16777216 # Maximum multipart request size in bytes (16 MiB including framing).
+    max-concurrent-multipart-requests: 2 # Concurrent multipart requests entering parsing and ingestion per application instance.
   chat:
     max-question-code-points: 512 # Provisional Unicode code-point limit.
+    max-concurrent-requests: 4 # Maximum active synchronous and streaming chat operations per application instance.
+    max-request-body-bytes: 16384 # Maximum JSON wire-body size for chat requests (16 KiB).
 
 server:
   port: ${SERVER_PORT:8081}

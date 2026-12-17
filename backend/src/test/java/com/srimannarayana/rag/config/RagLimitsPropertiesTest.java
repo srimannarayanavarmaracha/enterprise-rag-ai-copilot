@@ -33,13 +33,21 @@ class RagLimitsPropertiesTest {
             assertThat(limits.ingestion().maxTitleCodePoints()).isEqualTo(255);
             assertThat(limits.ingestion().maxRawTextBytes()).isEqualTo(262144);
             assertThat(limits.http().rawTextMaxBodyBytes()).isEqualTo(2097152);
+            assertThat(limits.http().multipartMaxFileBytes()).isEqualTo(15728640);
+            assertThat(limits.http().multipartMaxRequestBytes()).isEqualTo(16777216);
+            assertThat(limits.http().maxConcurrentMultipartRequests()).isEqualTo(2);
             assertThat(limits.ingestion().maxPdfPages()).isEqualTo(500);
             assertThat(limits.ingestion().maxExtractedTextBytes())
                     .isEqualTo(15728640);
             assertThat(limits.ingestion().maxChunks()).isEqualTo(500);
+            assertThat(limits.ingestion().maxChunkBytes()).isEqualTo(8192);
+            assertThat(limits.ingestion().maxConcurrentIngestions())
+                    .isEqualTo(4);
+            assertThat(limits.ingestion().maxConcurrentPdfIngestions()).isEqualTo(2);
             assertThat(limits.ingestion().chunkSizeWords()).isEqualTo(120);
             assertThat(limits.ingestion().chunkOverlapWords()).isEqualTo(25);
             assertThat(limits.chat().maxQuestionCodePoints()).isEqualTo(512);
+            assertThat(limits.chat().maxConcurrentRequests()).isEqualTo(4);
         });
     }
 
@@ -52,11 +60,26 @@ class RagLimitsPropertiesTest {
                 "rag.ingestion.max-pdf-pages=0",
                 "rag.ingestion.max-extracted-text-bytes=0",
                 "rag.ingestion.max-chunks=0",
+                "rag.ingestion.max-chunk-bytes=0",
+                "rag.ingestion.max-chunk-bytes=8193",
+                "rag.ingestion.max-concurrent-ingestions=0",
+                "rag.ingestion.max-concurrent-ingestions=17",
+                "rag.ingestion.max-concurrent-pdf-ingestions=0",
+                "rag.ingestion.max-concurrent-pdf-ingestions=9",
                 "rag.ingestion.chunk-size-words=0",
                 "rag.http.raw-text-max-body-bytes=0",
                 "rag.http.raw-text-max-body-bytes=16777217",
                 "rag.http.raw-text-max-body-bytes=2147483647",
-                "rag.chat.max-question-code-points=0"
+                "rag.http.multipart-max-file-bytes=15728641",
+                "rag.http.multipart-max-request-bytes=16777217",
+                "rag.http.multipart-max-request-bytes=1000000",
+                "rag.http.max-concurrent-multipart-requests=0",
+                "rag.http.max-concurrent-multipart-requests=17",
+                "rag.chat.max-question-code-points=0",
+                "rag.chat.max-concurrent-requests=0",
+                "rag.chat.max-concurrent-requests=33",
+                "rag.chat.max-request-body-bytes=0",
+                "rag.chat.max-request-body-bytes=65537"
         );
 
         for (String invalidProperty : invalidProperties) {

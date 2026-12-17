@@ -14,6 +14,7 @@ import static org.springframework.test.web.servlet.request.MockMvcRequestBuilder
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.*;
 
 import java.nio.charset.StandardCharsets;
+import java.io.ByteArrayOutputStream;
 import java.time.Instant;
 import java.util.ArrayList;
 import java.util.Date;
@@ -44,6 +45,9 @@ import org.springframework.test.web.servlet.request.MockHttpServletRequestBuilde
 import org.springframework.test.web.servlet.request.MockMultipartHttpServletRequestBuilder;
 import org.springframework.test.web.servlet.setup.MockMvcBuilders;
 import org.springframework.mock.web.MockMultipartFile;
+import jakarta.servlet.MultipartConfigElement;
+import org.apache.pdfbox.pdmodel.PDDocument;
+import org.apache.pdfbox.pdmodel.PDPage;
 import org.springframework.web.context.WebApplicationContext;
 
 import com.srimannarayana.rag.domain.UserRole;
@@ -82,6 +86,9 @@ class RagCopilotIntegrationTest {
     @Autowired
     private AdminDocumentService adminDocumentService;
 
+    @Autowired
+    private MultipartConfigElement multipartConfigElement;
+
     @Value("${security.jwt.secret}")
     private String testJwtSecret;
 
@@ -118,6 +125,14 @@ class RagCopilotIntegrationTest {
 
         mockMvc.perform(get("/actuator/health"))
                 .andExpect(status().isOk());
+    }
+
+    @Test
+    void configures15MiBFilesAnd16MiBMultipartRequests() {
+        assertEquals(15L * 1024 * 1024,
+                multipartConfigElement.getMaxFileSize());
+        assertEquals(16L * 1024 * 1024,
+                multipartConfigElement.getMaxRequestSize());
     }
 
     @Test
@@ -354,6 +369,147 @@ class RagCopilotIntegrationTest {
     }
 
     @Test
+    void rejectsInvalidUnicodeTitleSentAsEscapedSurrogate() throws Exception {
+        String email = "escaped-surrogate-" + UUID.randomUUID()
+                + "@example.test";
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            String token = registerAndGetToken(email, "Unicode Test User");
+            String payload = "{\"title\":\"\\uD800\",\"content\":\"valid body\"}";
+
+            mockMvc.perform(post("/api/v1/documents/text")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(payload))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(
+                            MediaType.APPLICATION_PROBLEM_JSON));
+
+            assertTrue(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).isEmpty());
+        }
+    }
+
+    @Test
+    void rejectsMalformedUtf8TextUploadWithSafeProblemDetail()
+            throws Exception {
+        String email = "invalid-utf8-" + UUID.randomUUID()
+                + "@example.test";
+        String filename = "invalid-utf8-" + UUID.randomUUID() + ".txt";
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(filename);
+            cleanup.snapshotExistingDocumentIds(filename);
+            String token = registerAndGetToken(email, "UTF-8 Test User");
+            MockMultipartFile invalidFile = new MockMultipartFile(
+                    "file", filename, "text/plain",
+                    new byte[]{(byte) 0xC3, 0x28});
+
+            mockMvc.perform(multipart("/api/v1/documents/upload")
+                            .file(invalidFile)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(
+                            MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.detail")
+                            .value("Text file must contain valid UTF-8"));
+
+            assertTrue(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).isEmpty());
+        }
+    }
+
+    @Test
+    void rejectsPdfWith501PagesBeforeCreatingDocument() throws Exception {
+        String email = "pdf-page-limit-" + UUID.randomUUID()
+                + "@example.test";
+        String filename = "pdf-page-limit-" + UUID.randomUUID() + ".pdf";
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(filename);
+            cleanup.snapshotExistingDocumentIds(filename);
+            String token = registerAndGetToken(email, "PDF Page Limit User");
+            MockMultipartFile pdf = new MockMultipartFile(
+                    "file", filename, "application/pdf", pdfWithPages(501));
+
+            mockMvc.perform(multipart("/api/v1/documents/upload")
+                            .file(pdf)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isPayloadTooLarge())
+                    .andExpect(content().contentTypeCompatibleWith(
+                            MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.status").value(413));
+
+            assertTrue(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).isEmpty());
+        }
+    }
+
+    @Test
+    void rejectsMalformedPdfAsSafeBadRequestWithoutPersistence()
+            throws Exception {
+        String email = "malformed-pdf-" + UUID.randomUUID()
+                + "@example.test";
+        String filename = "malformed-pdf-" + UUID.randomUUID() + ".pdf";
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            cleanup.trackDocumentTitle(filename);
+            cleanup.snapshotExistingDocumentIds(filename);
+            String token = registerAndGetToken(email, "Malformed PDF User");
+            MockMultipartFile pdf = new MockMultipartFile(
+                    "file", filename, "application/pdf",
+                    "%PDF-invalid".getBytes(StandardCharsets.US_ASCII));
+
+            mockMvc.perform(multipart("/api/v1/documents/upload")
+                            .file(pdf)
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(
+                            MediaType.APPLICATION_PROBLEM_JSON))
+                    .andExpect(jsonPath("$.detail")
+                            .value("The uploaded PDF is invalid or unreadable"));
+
+            assertTrue(knowledgeDocumentRepository
+                    .findAllByUploadedByOrderByCreatedAtDesc(email).isEmpty());
+        }
+    }
+
+    @Test
+    void rejectsOverLimitJsonAndSseQuestionsAsProblemDetails()
+            throws Exception {
+        String email = "question-limit-" + UUID.randomUUID()
+                + "@example.test";
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+            String token = registerAndGetToken(email, "Question Limit User");
+
+            mockMvc.perform(post("/api/v1/chat/ask")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content(objectMapper.writeValueAsString(Map.of(
+                                    "question", "x".repeat(513), "topK", 3))))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(
+                            MediaType.APPLICATION_PROBLEM_JSON));
+
+            mockMvc.perform(post("/api/v1/chat/ask")
+                            .header("Authorization", "Bearer " + token)
+                            .contentType(MediaType.APPLICATION_JSON)
+                            .content("{\"question\":\"\\uD800\",\"topK\":3}"))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(
+                            MediaType.APPLICATION_PROBLEM_JSON));
+
+            mockMvc.perform(get("/api/v1/chat/stream")
+                            .header("Authorization", "Bearer " + token)
+                            .param("question", "x".repeat(513)))
+                    .andExpect(status().isBadRequest())
+                    .andExpect(content().contentTypeCompatibleWith(
+                            MediaType.APPLICATION_PROBLEM_JSON));
+        }
+    }
+
+    @Test
     void shouldRejectExpiredJwtForChatAndDocumentEndpoints()
             throws Exception {
 
@@ -528,8 +684,11 @@ class RagCopilotIntegrationTest {
             cleanup.trackDocumentTitle(title);
             cleanup.snapshotExistingDocumentIds(title);
             String token = registerAndGetToken(email, "Content Limit Exact");
-            String content = "é".repeat(
-                    Math.toIntExact(rawTextMaxContentBytes / 2));
+            String shortToken = "é".repeat(6);
+            String longToken = shortToken + "a";
+            String content = (longToken + " ").repeat(2_145)
+                    + (shortToken + " ").repeat(17_854)
+                    + shortToken;
             assertEquals(rawTextMaxContentBytes,
                     content.getBytes(StandardCharsets.UTF_8).length);
             String payload = objectMapper.writeValueAsString(Map.of(
@@ -551,8 +710,11 @@ class RagCopilotIntegrationTest {
             List<DocumentChunk> chunks =
                     documentChunkRepository
                             .findByDocumentIdOrderByChunkIndexAsc(documentId);
-            assertEquals(1, chunks.size());
-            assertEquals(content, chunks.get(0).getContent());
+            long expectedChunkCount =
+                    (20_000L - chunkSizeWords - 1L)
+                            / (chunkSizeWords - chunkOverlapWords) + 2L;
+            assertEquals(expectedChunkCount, chunks.size());
+            assertTrue(chunks.size() <= maxChunks);
         }
     }
 
@@ -1365,6 +1527,17 @@ class RagCopilotIntegrationTest {
 
         return (json + " ".repeat(Math.toIntExact(targetBytes - jsonBytes)))
                 .getBytes(StandardCharsets.UTF_8);
+    }
+
+    private byte[] pdfWithPages(int pageCount) throws Exception {
+        try (PDDocument document = new PDDocument();
+             ByteArrayOutputStream output = new ByteArrayOutputStream()) {
+            for (int index = 0; index < pageCount; index++) {
+                document.addPage(new PDPage());
+            }
+            document.save(output);
+            return output.toByteArray();
+        }
     }
 
     private String wordsForChunkCount(int requestedChunks) {
