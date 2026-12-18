@@ -1,4 +1,3 @@
-
 package com.srimannarayana.rag.security;
 
 import com.srimannarayana.rag.domain.UserRole;
@@ -10,6 +9,7 @@ import io.jsonwebtoken.security.Keys;
 
 import java.time.Instant;
 import java.util.Date;
+import java.util.UUID;
 
 import javax.crypto.SecretKey;
 
@@ -70,6 +70,7 @@ public class JwtService {
         Instant now = Instant.now();
 
         return Jwts.builder()
+                .id(UUID.randomUUID().toString())
                 .subject(email.trim())
                 .claim("role", role.name())
                 .issuedAt(Date.from(now))
@@ -82,6 +83,14 @@ public class JwtService {
 
     public String extractEmail(String token) {
         return parseClaims(token).getSubject();
+    }
+
+    public String extractTokenId(String token) {
+        return parseClaims(token).getId();
+    }
+
+    public Instant extractExpiration(String token) {
+        return parseClaims(token).getExpiration().toInstant();
     }
 
     public UserRole extractRole(String token) {
@@ -107,15 +116,16 @@ public class JwtService {
             Claims claims = parseClaims(token);
 
             String subject = claims.getSubject();
+            String tokenId = claims.getId();
             Date expiration = claims.getExpiration();
 
             if (subject == null || subject.isBlank()
+                    || tokenId == null || tokenId.isBlank()
                     || expiration == null
                     || !expiration.after(new Date())) {
                 return false;
             }
 
-            // Reject tokens containing missing or unknown roles.
             extractRole(token);
 
             return true;

@@ -3,6 +3,7 @@ package com.srimannarayana.rag.web;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertNotEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.springframework.security.test.web.servlet.setup.SecurityMockMvcConfigurers.springSecurity;
@@ -57,6 +58,7 @@ import com.srimannarayana.rag.repository.DocumentChunkRepository;
 import com.srimannarayana.rag.repository.KnowledgeDocumentRepository;
 import com.srimannarayana.rag.repository.UserAccountRepository;
 import com.srimannarayana.rag.security.JwtService;
+import com.srimannarayana.rag.security.TokenRevocationService;
 
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
@@ -82,6 +84,9 @@ class RagCopilotIntegrationTest {
 
     @Autowired
     private JwtService jwtService;
+
+    @Autowired
+    private TokenRevocationService tokenRevocationService;
 
     @Autowired
     private AdminDocumentService adminDocumentService;
@@ -366,6 +371,72 @@ class RagCopilotIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(chatAskPayload()))
                 .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldGenerateUniqueTokenIdsForEachJwt() {
+
+        String firstToken = jwtService.generateToken(
+                "jti-test@example.test",
+                UserRole.USER
+        );
+        String secondToken = jwtService.generateToken(
+                "jti-test@example.test",
+                UserRole.USER
+        );
+
+        assertNotEquals(
+                jwtService.extractTokenId(firstToken),
+                jwtService.extractTokenId(secondToken)
+        );
+    }
+
+    @Test
+    void shouldRejectUnauthenticatedLogoutRequests() throws Exception {
+
+        mockMvc.perform(post("/api/v1/auth/logout"))
+                .andExpect(status().isUnauthorized());
+    }
+
+    @Test
+    void shouldRevokeTokenAfterLogout() throws Exception {
+
+        String email = "logout-" + UUID.randomUUID() + "@example.test";
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+
+            String token = registerAndGetToken(email, "Logout Test User");
+
+            mockMvc.perform(post("/api/v1/auth/logout")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isNoContent());
+
+            mockMvc.perform(get("/api/v1/documents")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Test
+    void shouldRejectRevokedTokenOnProtectedEndpoint() throws Exception {
+
+        String email = "revoked-" + UUID.randomUUID() + "@example.test";
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+
+            String token = registerAndGetToken(email, "Revoked Token User");
+
+            tokenRevocationService.revoke(
+                    jwtService.extractTokenId(token),
+                    jwtService.extractExpiration(token)
+            );
+
+            mockMvc.perform(get("/api/v1/documents")
+                            .header("Authorization", "Bearer " + token))
+                    .andExpect(status().isUnauthorized());
+        }
     }
 
     @Test
@@ -684,7 +755,7 @@ class RagCopilotIntegrationTest {
             cleanup.trackDocumentTitle(title);
             cleanup.snapshotExistingDocumentIds(title);
             String token = registerAndGetToken(email, "Content Limit Exact");
-            String shortToken = "é".repeat(6);
+            String shortToken = "\u00E9".repeat(6);
             String longToken = shortToken + "a";
             String content = (longToken + " ").repeat(2_145)
                     + (shortToken + " ").repeat(17_854)
@@ -731,7 +802,7 @@ class RagCopilotIntegrationTest {
             cleanup.snapshotExistingDocumentIds(title);
             String token = registerAndGetToken(email, "Content Limit Over");
             String content = "a".repeat(
-                    Math.toIntExact(rawTextMaxContentBytes - 1)) + "é";
+                    Math.toIntExact(rawTextMaxContentBytes - 1)) + "\u00E9";
             assertEquals(rawTextMaxContentBytes + 1,
                     content.getBytes(StandardCharsets.UTF_8).length);
             String payload = objectMapper.writeValueAsString(Map.of(

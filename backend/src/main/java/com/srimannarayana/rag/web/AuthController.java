@@ -5,6 +5,8 @@ import com.srimannarayana.rag.repository.UserAccountRepository;
 import com.srimannarayana.rag.security.JwtService;
 import com.srimannarayana.rag.security.LoginAttemptService;
 import com.srimannarayana.rag.security.LoginRateLimitException;
+import com.srimannarayana.rag.security.TokenRevocationService;
+import com.srimannarayana.rag.security.TokenRevocationUnavailableException;
 
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
@@ -20,6 +22,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.crypto.password.PasswordEncoder;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/v1/auth")
@@ -32,6 +35,7 @@ public class AuthController {
     private final PasswordEncoder passwordEncoder;
     private final JwtService jwtService;
     private final LoginAttemptService loginAttemptService;
+    private final TokenRevocationService tokenRevocationService;
     private final String trustedProxyIp;
 
     public record RegisterRequest(
@@ -56,12 +60,14 @@ public class AuthController {
             PasswordEncoder passwordEncoder,
             JwtService jwtService,
             LoginAttemptService loginAttemptService,
+            TokenRevocationService tokenRevocationService,
             @Value("${TRUSTED_PROXY_IP:}") String trustedProxyIp
     ) {
         this.userRepository = userRepository;
         this.passwordEncoder = passwordEncoder;
         this.jwtService = jwtService;
         this.loginAttemptService = loginAttemptService;
+        this.tokenRevocationService = tokenRevocationService;
         this.trustedProxyIp = trustedProxyIp == null
                 ? ""
                 : trustedProxyIp.trim();
@@ -189,6 +195,38 @@ public class AuthController {
                 user.getEmail(),
                 user.getFullName()
         );
+    }
+
+    @PostMapping("/logout")
+    @ResponseStatus(HttpStatus.NO_CONTENT)
+    public void logout(
+            @RequestHeader(
+                    value = "Authorization",
+                    required = false
+            ) String authorization
+    ) {
+        if (authorization == null
+                || !authorization.startsWith("Bearer ")) {
+            throw new ResponseStatusException(
+                    HttpStatus.UNAUTHORIZED,
+                    "A valid bearer token is required."
+            );
+        }
+
+        String token = authorization.substring(7);
+
+        try {
+            tokenRevocationService.revoke(
+                    jwtService.extractTokenId(token),
+                    jwtService.extractExpiration(token)
+            );
+        } catch (TokenRevocationUnavailableException ex) {
+            throw new ResponseStatusException(
+                    HttpStatus.SERVICE_UNAVAILABLE,
+                    "Token revocation is temporarily unavailable.",
+                    ex
+            );
+        }
     }
 
     private String resolveClientIp(HttpServletRequest request) {

@@ -79,6 +79,42 @@ export default function App() {
     setSuccess('');
   }, []);
 
+  async function handleManualSignOut() {
+    const currentToken =
+      token || localStorage.getItem('rag_jwt') || '';
+
+    let revocationConfirmed = !currentToken;
+
+    try {
+      if (currentToken) {
+        const response = await fetch(
+          `${API_BASE}/api/v1/auth/logout`,
+          {
+            method: 'POST',
+            headers: {
+              Authorization: `Bearer ${currentToken}`
+            }
+          }
+        );
+
+        revocationConfirmed = response.ok || response.status === 401;
+      }
+    } catch {
+      revocationConfirmed = false;
+    }
+
+    // Always clear this browser's credentials.
+    signOut();
+
+    if (revocationConfirmed) {
+      setSuccess('You have signed out.');
+    } else {
+      setError(
+        'You were signed out on this device, but server-side token revocation could not be confirmed. Please try again when the service is available.'
+      );
+    }
+  }
+
   async function getErrorMessage(response: Response): Promise<string> {
     try {
       const data = await response.json();
@@ -475,7 +511,7 @@ export default function App() {
           </p>
         </div>
 
-        <button className="btn" onClick={signOut}>
+        <button className="btn" onClick={handleManualSignOut}>
           Sign Out
         </button>
       </div>
