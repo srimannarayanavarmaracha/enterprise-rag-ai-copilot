@@ -14,11 +14,14 @@ import java.util.stream.Collectors;
 import org.springframework.ai.embedding.EmbeddingModel;
 import org.springframework.beans.factory.ObjectProvider;
 import org.springframework.stereotype.Service;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.data.domain.Pageable;
 
 @Service
 public class HybridRetrievalService {
 
     private static final int LOCAL_DIM = 64;
+    private static final int MAX_CANDIDATES_PER_SCOPE = 100;
 
     private static final double VECTOR_WEIGHT = 0.65;
     private static final double LEXICAL_WEIGHT = 0.35;
@@ -124,8 +127,26 @@ public class HybridRetrievalService {
             return List.of();
         }
 
+        Pageable candidateLimit =
+                PageRequest.of(0, MAX_CANDIDATES_PER_SCOPE);
+
         List<DocumentChunk> visibleChunks =
-                chunkRepository.findAllVisibleToUserWithDocument(username);
+                new java.util.ArrayList<>(MAX_CANDIDATES_PER_SCOPE * 2);
+
+        visibleChunks.addAll(
+                chunkRepository.findRecentUserChunks(
+                        username,
+                        candidateLimit
+                )
+        );
+
+        // Avoid loading the same scope twice if the authenticated username
+        // happens to be the reserved system owner.
+        if (!"system".equals(username)) {
+            visibleChunks.addAll(
+                    chunkRepository.findRecentSystemChunks(candidateLimit)
+            );
+        }
 
         if (visibleChunks.isEmpty()) {
             return List.of();
