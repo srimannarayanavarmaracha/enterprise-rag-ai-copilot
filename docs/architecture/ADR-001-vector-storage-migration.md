@@ -1,65 +1,72 @@
-# ADR-001: Safe migration from CSV embeddings to pgvector
+# ADR-001: Additive pgvector storage and hybrid retrieval
 
-- **Status:** Proposed; implementation intentionally deferred
-- **Date:** 2026-12-21
+- **Status:** Implemented in `main` (schema and retrieval path); production-scale acceptance remains open
+- **Decision date:** 2026-12-21
+- **Implementation reviewed:** 2026-12-26
 - **Decision owners:** Project maintainers
 
 ## Context
 
-The current `document_chunks.embedding_csv` column stores vectors as comma-separated text. Retrieval loads a bounded candidate set (up to 100 user-owned chunks and up to 100 system-owned chunks), then calculates cosine and lexical scores in the application. This avoids an unbounded corpus scan, but it is not database-native approximate-nearest-neighbour (ANN) retrieval and does not provide a reliable scale path.
+The application originally stored embeddings in the legacy `document_chunks.embedding_csv` field and performed bounded application-side scoring. The domain model and ownership relationship are based on `knowledge_documents` and `document_chunks`; document ownership is represented by `knowledge_documents.uploaded_by`.
 
-The application can use different embedding providers and a deterministic 64-dimensional local fallback. Existing rows therefore may contain vectors with different dimensions or semantics. A pgvector column with one fixed dimension cannot safely be introduced until the active embedding model, dimensions, and historical data are inventoried.
+The migration needed to preserve those authoritative tables, existing document/chunk data, and tenant ownership. A separate Spring AI vector-store table would duplicate the domain model and complicate ownership enforcement.
 
 ## Decision
 
-Do not replace or reinterpret `embedding_csv` in-place. Do not let Hibernate `ddl-auto=update` perform this migration. Introduce native vector retrieval only through a versioned, rehearsed migration with a compatibility window.
+Keep `knowledge_documents` and `document_chunks` as the authoritative document model. Store versioned pgvector embeddings directly on `document_chunks`, and perform vector candidate retrieval with native PostgreSQL/pgvector SQL.
 
-## Required rollout
+The legacy `embedding_csv` field is retained for compatibility and migration safety. No destructive removal of legacy data is part of this decision.
 
-1. **Inventory and freeze the embedding contract**
-   - Record provider, model identifier, model version, dimensions, normalization policy, and preprocessing version for every newly generated embedding.
-   - Identify legacy rows with missing, malformed, non-finite, or inconsistent-dimension vectors.
-   - Choose the target production embedding model and fixed dimension. The local 64-dimensional fallback must not be silently mixed with provider embeddings.
-2. **Establish a migration baseline**
-   - Export the exact schema from a representative existing database and verify it against the entity mappings.
-   - Create a Flyway baseline for existing installations and a clean-install migration chain.
-   - Test the migration on a restored copy of the real database, not on the only copy of user data.
-3. **Additive schema change**
-   - Enable the PostgreSQL `vector` extension through an explicit migration and a deployment role that has the required privilege.
-   - Add nullable vector and embedding metadata columns while retaining `embedding_csv`.
-   - Add tenant/owner and document visibility constraints to every vector query. Never rely on vector similarity alone for authorization.
-4. **Backfill and validate**
-   - Backfill in bounded batches with resumable checkpoints and rate limits.
-   - Re-embed rows whose dimensions/model metadata do not match the target contract; do not parse and cast incompatible vectors.
-   - Compare row counts, ownership, null rates, dimensions, and sampled retrieval results before cutover.
-5. **Dual-read / shadow evaluation**
-   - Keep the current bounded retrieval as the fallback while shadow-running pgvector retrieval.
-   - Measure recall@k, ranking quality, latency, database CPU, and query plans on representative tenant sizes.
-   - Validate that private chunks are never returned across owners and system-owned chunks remain globally visible by explicit policy.
-6. **Cutover and rollback**
-   - Enable pgvector retrieval behind a feature flag only after parity and load criteria pass.
-   - Keep the legacy column through at least one verified release and backup/restore cycle.
-   - Roll back by switching the feature flag to legacy retrieval; do not drop legacy data in the cutover migration.
-7. **Cleanup**
-   - Remove CSV storage only in a later migration after successful production operation, verified backups, and an explicit retention decision.
+## Implemented schema and embedding contract
 
-## Index and query considerations
+- Flyway V1 establishes the core application schema.
+- Flyway V2 enables the PostgreSQL `vector` extension, creates `embedding_profiles`, and adds nullable `embedding vector(768)` and `embedding_profile_id` fields to `document_chunks`.
+- The schema enforces that the embedding and profile identifier are either both null or both present.
+- A foreign key ties each chunk embedding to its profile.
+- A partial HNSW index uses `vector_cosine_ops`.
+- Flyway V3 establishes the single-active-profile constraint and seeds the local profile.
+- The current profile is `local / signed-feature-hash / v1`, 768 dimensions, `LOCAL_FEATURE_HASH` task types, and L2 normalization.
+- The local implementation uses deterministic signed feature hashing over tokens and character n-grams. It is network-free, but it is not a trained semantic embedding model.
 
-- Select HNSW or IVFFlat only after measuring dataset size, write rate, memory budget, and recall/latency trade-offs.
-- Use the matching distance operator and operator class for the selected metric; ensure query ordering can use the index.
-- Apply owner/system visibility predicates in SQL before results are exposed to the application. Verify plans with `EXPLAIN (ANALYZE, BUFFERS)` using realistic data.
-- Bound result count and query work; retain request timeouts and database statement timeouts.
-- Revisit index maintenance and vacuum behavior as documents are ingested and deleted.
+## Retrieval and ownership
 
-## Acceptance criteria
+- PostgreSQL ranks matching-profile vector candidates using cosine distance.
+- User-owned candidates are filtered by `knowledge_documents.uploaded_by = :username` in SQL before ranking and limiting.
+- System-owned shared candidates are queried separately under the explicit `uploaded_by = 'system'` policy.
+- Candidate counts are bounded per ownership scope.
+- The application combines vector similarity (65%) with lexical token overlap (35%) and applies the requested top-K limit.
+- Chunks without a pgvector embedding remain eligible as bounded lexical-only candidates when capacity remains.
+- The legacy CSV column is not used as the active vector-ranking path.
 
-- Clean database and existing-database upgrade both pass automated migration tests.
-- A restored production-like database passes migration and rollback/restore rehearsal.
-- Every row has a validated model/version/dimension contract or is explicitly marked for re-embedding.
-- Automated cross-owner retrieval tests pass for both vector and lexical/hybrid paths.
-- Retrieval-quality and load tests meet documented SLOs at expected tenant and corpus sizes.
-- Backups, monitoring, migration runbooks, and feature-flag rollback are operationally tested.
+These predicates are part of retrieval correctness and authorization; vector similarity alone is never an access-control decision.
 
 ## Consequences
 
-This defers pgvector implementation until schema and embedding compatibility are known. It avoids risking existing documents and avoids presenting an unverified database migration as production-safe. The current bounded CSV retrieval remains a constrained baseline, not a scale-ready vector architecture.
+### Benefits
+
+- Preserves the existing domain model and tenant ownership source of truth.
+- Uses native pgvector cosine-distance queries and a corresponding HNSW index.
+- Makes embedding dimensions, algorithm revision, task types, and normalization explicit and versioned.
+- Keeps migration additive and retains legacy data during transition.
+- Avoids requiring an external embedding API for the default local configuration.
+
+### Trade-offs and limitations
+
+- Signed feature hashing is a lexical representation, not a neural semantic embedding model; semantic recall may be limited.
+- Existing rows without a pgvector embedding are retrieved through the bounded lexical-only path until separately reprocessed.
+- The 65/35 hybrid weighting is a starting configuration, not an empirically optimized ranking model.
+- HNSW index performance and recall depend on corpus size, data distribution, and query settings; load/plan evaluation is still required.
+- Re-embedding/backfill must be separately designed as bounded, resumable, observable, and non-destructive work.
+
+## Remaining acceptance work
+
+1. Build a representative query/document evaluation set and measure recall@k, ranking quality, and latency.
+2. Test cross-owner isolation and shared-system visibility against representative PostgreSQL data.
+3. Inspect `EXPLAIN (ANALYZE, BUFFERS)` plans and validate HNSW recall/latency under expected corpus sizes.
+4. Define a resumable backfill/re-embedding process for legacy rows, including checkpoints and failure recovery.
+5. Rehearse migrations and restore procedures against a staging copy before any production rollout.
+6. Keep the legacy column until a separately reviewed retention and rollback decision is approved.
+
+## Rollback and data-retention policy
+
+Do not drop `embedding_csv`, rewrite existing document data, or perform bulk re-embedding as part of routine deployment. Any future backfill, cutover, or legacy-column cleanup requires a separate reviewed plan, verified backup/restore path, and explicit approval. The migrations are additive; this ADR does not authorize destructive database operations.
