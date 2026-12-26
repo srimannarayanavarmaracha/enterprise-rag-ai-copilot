@@ -16,7 +16,7 @@ The application allows authenticated users to ingest documents, retrieve relevan
 - Role-based access control with `USER`, `ADMIN`, and `SUPER_ADMIN`.
 - Administrative user and document APIs.
 - Redis-backed login-attempt rate limiting.
-- Optional OpenAI and Google Gemini integrations through Spring AI.
+- Optional chat-model integrations through Spring AI; external AI providers are disabled by default.
 - Deterministic fallback behavior when no chat model is available.
 - Docker Compose deployment.
 
@@ -27,7 +27,7 @@ The application allows authenticated users to ingest documents, retrieve relevan
 | Backend | Java 21, Spring Boot 4.2.0 |
 | Security | Spring Security, JWT, BCrypt |
 | AI integration | Spring AI, OpenAI, Google GenAI |
-| Database | PostgreSQL 16; chunk embeddings currently stored as serialized text |
+| Database | PostgreSQL 16, pgvector; versioned 768-dimensional chunk embeddings |
 | Rate limiting | Redis 7.4 |
 | Frontend | React 19, TypeScript 5.7, Vite 6 |
 | Web server | Nginx |
@@ -67,23 +67,23 @@ flowchart TD
 
 ## Retrieval and Answer Generation
 
-The retrieval implementation combines two relevance signals:
+The retrieval path uses PostgreSQL with the pgvector extension and a versioned embedding profile.
 
-- Vector similarity: 65%.
-- Lexical relevance: 35%.
+- New chunk embeddings use a deterministic local signed feature-hashing algorithm.
+- The active profile is fixed at 768 dimensions and records provider, model, revision, task type, and normalization metadata.
+- PostgreSQL performs cosine-distance candidate retrieval using the pgvector `<=>` operator and an HNSW cosine index.
+- Retrieval is scoped in SQL to the authenticated user's documents and explicitly shared system-owned documents.
+- The application combines vector similarity (65%) and lexical token overlap (35%) to rank the bounded candidate set.
+- Legacy chunks without pgvector embeddings remain eligible as lexical-only candidates while capacity remains; the legacy `embedding_csv` column is retained for compatibility and migration safety.
 
-The local feature-hashing fallback uses 64 dimensions. When an embedding model is available, the retrieval service can use its embedding output; otherwise, it falls back to deterministic local feature hashing.
-
-Retrieval combines cosine similarity and lexical overlap and respects document visibility for the authenticated user.
+**Embedding limitation:** local signed feature hashing is deterministic and network-free, but it is not a trained language model and does not provide the semantic quality of a modern neural embedding model. Treat it as a zero-cost baseline. Evaluate recall@k and ranking quality on representative documents before making quality or scale claims.
 
 Current document chunking configuration:
 
 - Chunk size: 120.
 - Chunk overlap: 25.
 
-The chat API accepts `topK` values from 1 to 10 and defaults to 3.
-
-When a chat model is available, the synthesis service can use it to generate an answer. Otherwise, it provides a deterministic cited fallback response.
+The chat API accepts `topK` values from 1 to 10 and defaults to 3. When a chat model is configured, the synthesis service can use it to generate an answer. With the default provider configuration, the application uses its deterministic cited fallback response.
 
 ## Security and Access Control
 
