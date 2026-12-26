@@ -88,7 +88,7 @@ class LoginRateLimitIntegrationTest {
         // A valid login must succeed and clear the counter.
         performLogin(email, "Password@123", clientIp)
                 .andExpect(status().isOk())
-                .andExpect(jsonPath("$.token").isNotEmpty());
+                .andExpect(jsonPath("$.accessToken").isNotEmpty());
 
         // A new failed attempt must be allowed after the reset.
         performLogin(email, "WrongPassword@123", clientIp)

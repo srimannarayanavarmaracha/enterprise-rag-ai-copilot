@@ -1,4 +1,3 @@
-
 package com.srimannarayana.rag.web;
 
 import com.srimannarayana.rag.domain.KnowledgeDocument;
@@ -14,9 +13,11 @@ import jakarta.validation.constraints.NotNull;
 import java.time.Instant;
 import java.util.List;
 
+import org.springframework.data.domain.PageRequest;
 import org.springframework.http.HttpStatus;
 import org.springframework.security.access.prepost.PreAuthorize;
 import org.springframework.web.bind.annotation.*;
+import org.springframework.web.server.ResponseStatusException;
 
 @RestController
 @RequestMapping("/api/v1/admin")
@@ -107,8 +108,19 @@ public class AdminController {
 
     @GetMapping("/documents")
     @PreAuthorize("hasRole('SUPER_ADMIN')")
-    public List<AdminDocumentResponse> getAllDocuments() {
-        return documentRepository.findAllByOrderByCreatedAtDesc()
+    public List<AdminDocumentResponse> getAllDocuments(
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size
+    ) {
+        if (page < 0 || size < 1 || size > 100) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Page must be non-negative and size must be between 1 and 100"
+            );
+        }
+
+        return documentRepository
+                .findPageOfAll(PageRequest.of(page, size))
                 .stream()
                 .map(AdminDocumentResponse::from)
                 .toList();

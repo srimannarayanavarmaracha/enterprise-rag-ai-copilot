@@ -24,7 +24,7 @@ public class JwtService {
 
     public JwtService(
             @Value("${security.jwt.secret}") String base64Secret,
-            @Value("${security.jwt.expiration-seconds:86400}")
+            @Value("${security.jwt.expiration-seconds:900}")
             long expirationSeconds
     ) {
         if (base64Secret == null || base64Secret.isBlank()) {

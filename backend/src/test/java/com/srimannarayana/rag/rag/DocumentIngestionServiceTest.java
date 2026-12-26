@@ -15,6 +15,7 @@ import static org.mockito.Mockito.when;
 
 import com.srimannarayana.rag.config.RagLimitsProperties;
 import com.srimannarayana.rag.domain.DocumentChunk;
+import com.srimannarayana.rag.domain.EmbeddingProfile;
 import com.srimannarayana.rag.domain.KnowledgeDocument;
 import com.srimannarayana.rag.exception.PayloadTooLargeException;
 import com.srimannarayana.rag.repository.DocumentChunkRepository;
@@ -26,6 +27,9 @@ import java.nio.file.Path;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.mock.web.MockMultipartFile;
+import org.springframework.test.util.ReflectionTestUtils;
+
+import java.util.concurrent.atomic.AtomicLong;
 
 import org.mockito.ArgumentCaptor;
 
@@ -37,6 +41,13 @@ class DocumentIngestionServiceTest {
             mock(DocumentChunkRepository.class);
     private final HybridRetrievalService retrievalService =
             mock(HybridRetrievalService.class);
+    private final LocalEmbeddingService localEmbeddingService =
+            mock(LocalEmbeddingService.class);
+    private final EmbeddingProfileService embeddingProfileService =
+            mock(EmbeddingProfileService.class);
+    private final EmbeddingProfile activeProfile =
+            mock(EmbeddingProfile.class);
+    private final AtomicLong chunkIdSequence = new AtomicLong();
     private final BoundedPdfTextExtractor pdfTextExtractor =
             mock(BoundedPdfTextExtractor.class);
 
@@ -46,6 +57,8 @@ class DocumentIngestionServiceTest {
                     chunkRepository,
                     new TextChunker(),
                     retrievalService,
+                    localEmbeddingService,
+                    embeddingProfileService,
                     testLimits(),
                     pdfTextExtractor,
                     new IngestionCapacityLimiter(testLimits()),
@@ -56,10 +69,32 @@ class DocumentIngestionServiceTest {
     void configureEmbeddingMocks() {
         when(documentRepository.save(any(KnowledgeDocument.class)))
                 .thenAnswer(invocation -> invocation.getArgument(0));
-        when(retrievalService.embed(anyString()))
-                .thenReturn(new float[]{0.5f});
+
+        when(activeProfile.getId()).thenReturn(1L);
+        when(embeddingProfileService.requireActiveLocalProfile())
+                .thenReturn(activeProfile);
+
+        float[] testVector = new float[768];
+        testVector[0] = 1.0f;
+
+        when(localEmbeddingService.embed(anyString()))
+                .thenReturn(testVector);
+        when(localEmbeddingService.serializePgVector(any(float[].class)))
+                .thenReturn("[1.0" + ",0.0".repeat(767) + "]");
         when(retrievalService.serializeVector(any(float[].class)))
                 .thenReturn("0.5");
+
+        when(chunkRepository.save(any(DocumentChunk.class)))
+                .thenAnswer(invocation -> {
+                    DocumentChunk chunk = invocation.getArgument(0);
+                    ReflectionTestUtils.setField(
+                            chunk, "id", chunkIdSequence.incrementAndGet());
+                    return chunk;
+                });
+
+        when(chunkRepository.persistNativeEmbedding(
+                anyLong(), anyLong(), anyString()))
+                .thenReturn(1);
     }
 
     @Test
@@ -72,7 +107,9 @@ class DocumentIngestionServiceTest {
 
         assertEquals(500, document.getChunkCount());
         verify(documentRepository).save(any(KnowledgeDocument.class));
-        verify(retrievalService, times(500)).embed(anyString());
+        verify(localEmbeddingService, times(500)).embed(anyString());
+        verify(chunkRepository, times(500)).persistNativeEmbedding(
+                anyLong(), anyLong(), anyString());
         verify(chunkRepository, times(500)).save(any(DocumentChunk.class));
     }
 
@@ -90,8 +127,9 @@ class DocumentIngestionServiceTest {
         verifyNoInteractions(
                 documentRepository,
                 chunkRepository,
-                retrievalService
-        );
+                retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     @Test
@@ -99,7 +137,9 @@ class DocumentIngestionServiceTest {
         assertThrows(PayloadTooLargeException.class,
                 () -> ingestionService.ingestRawText(
                         "large-token.txt", "x".repeat(8193), "owner@example.test"));
-        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     @Test
@@ -107,7 +147,7 @@ class DocumentIngestionServiceTest {
         KnowledgeDocument document = ingestionService.ingestRawText(
                 "boundary-token.txt", "x".repeat(8192), "owner@example.test");
         assertEquals(1, document.getChunkCount());
-        verify(retrievalService).embed("x".repeat(8192));
+        verify(localEmbeddingService).embed("x".repeat(8192));
     }
 
     @Test
@@ -142,8 +182,9 @@ class DocumentIngestionServiceTest {
         verifyNoInteractions(
                 documentRepository,
                 chunkRepository,
-                retrievalService
-        );
+                retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     @Test
@@ -156,7 +197,59 @@ class DocumentIngestionServiceTest {
 
         assertThrows(PayloadTooLargeException.class,
                 () -> ingestionService.ingestFile(file, "owner@example.test"));
-        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
+    }
+
+    @Test
+    void releasesIngestionAndPdfPermitsAfterExtractionFailure() throws Exception {
+        RagLimitsProperties limits = new RagLimitsProperties(
+                new RagLimitsProperties.Ingestion(
+                        255, 262144, 500, 15728640, 500,
+                        8192, 1, 1, 120, 25),
+                new RagLimitsProperties.Http(
+                        2097152, 15728640, 16777216, 1),
+                new RagLimitsProperties.Chat(512, 4, 16384)
+        );
+
+        DocumentIngestionService limitedService =
+                new DocumentIngestionService(
+                        documentRepository,
+                        chunkRepository,
+                        new TextChunker(),
+                        retrievalService,
+                        localEmbeddingService,
+                        embeddingProfileService,
+                        limits,
+                        pdfTextExtractor,
+                        new IngestionCapacityLimiter(limits),
+                        new PdfIngestionLimiter(limits)
+                );
+
+        when(pdfTextExtractor.extract(any(Path.class), anyInt(), anyLong()))
+                .thenThrow(new PayloadTooLargeException("PDF limit exceeded"))
+                .thenReturn("valid PDF content");
+
+        MockMultipartFile firstFile = new MockMultipartFile(
+                "file", "first.pdf", "application/pdf",
+                "%PDF-1.7".getBytes(StandardCharsets.US_ASCII));
+
+        assertThrows(
+                PayloadTooLargeException.class,
+                () -> limitedService.ingestFile(firstFile, "owner@example.test")
+        );
+
+        MockMultipartFile secondFile = new MockMultipartFile(
+                "file", "second.pdf", "application/pdf",
+                "%PDF-1.7".getBytes(StandardCharsets.US_ASCII));
+
+        KnowledgeDocument document =
+                limitedService.ingestFile(secondFile, "owner@example.test");
+
+        assertNotNull(document);
+        verify(pdfTextExtractor, times(2))
+                .extract(any(Path.class), anyInt(), anyLong());
     }
 
     @Test
@@ -211,7 +304,9 @@ class DocumentIngestionServiceTest {
                 () -> ingestionService.ingestRawText(
                         "x".repeat(256), "small document", "owner@example.test"));
 
-        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     @Test
@@ -223,20 +318,22 @@ class DocumentIngestionServiceTest {
                     () -> ingestionService.ingestRawText(
                             invalid, "small document", "owner@example.test"));
         }
-        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     @Test
     void acceptsValidUtf8TextFile() throws Exception {
         MockMultipartFile file = new MockMultipartFile(
-                "file", "valid-Ã©.txt", "text/plain",
-                "cafÃ© content".getBytes(StandardCharsets.UTF_8));
+                "file", "valid-ÃƒÂ©.txt", "text/plain",
+                "cafÃƒÂ© content".getBytes(StandardCharsets.UTF_8));
 
         KnowledgeDocument document = ingestionService.ingestFile(
                 file, "owner@example.test");
 
         assertNotNull(document);
-        verify(retrievalService).embed("cafÃ© content");
+        verify(localEmbeddingService).embed("cafÃƒÂ© content");
     }
 
     @Test
@@ -249,7 +346,9 @@ class DocumentIngestionServiceTest {
             assertThrows(IllegalArgumentException.class,
                     () -> ingestionService.ingestFile(file, "owner@example.test"));
         }
-        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     @Test
@@ -261,7 +360,9 @@ class DocumentIngestionServiceTest {
         assertThrows(IllegalArgumentException.class,
                 () -> ingestionService.ingestFile(file, "owner@example.test"));
         verify(file, org.mockito.Mockito.never()).getBytes();
-        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     @Test
@@ -276,7 +377,9 @@ class DocumentIngestionServiceTest {
                     () -> ingestionService.ingestFile(file, "owner@example.test"));
             verify(file, org.mockito.Mockito.never()).getBytes();
         }
-        verifyNoInteractions(documentRepository, chunkRepository, retrievalService);
+        verifyNoInteractions(documentRepository, chunkRepository, retrievalService,
+                localEmbeddingService,
+                embeddingProfileService);
     }
 
     private String words(int count) {

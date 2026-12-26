@@ -3,6 +3,7 @@ package com.srimannarayana.rag.rag;
 
 import com.srimannarayana.rag.config.RagLimitsProperties;
 import com.srimannarayana.rag.domain.DocumentChunk;
+import com.srimannarayana.rag.domain.EmbeddingProfile;
 import com.srimannarayana.rag.domain.KnowledgeDocument;
 import com.srimannarayana.rag.exception.PayloadTooLargeException;
 import com.srimannarayana.rag.repository.DocumentChunkRepository;
@@ -34,6 +35,8 @@ public class DocumentIngestionService {
     private final DocumentChunkRepository chunkRepository;
     private final TextChunker chunker;
     private final HybridRetrievalService retrievalService;
+    private final LocalEmbeddingService localEmbeddingService;
+    private final EmbeddingProfileService embeddingProfileService;
     private final RagLimitsProperties limits;
     private final BoundedPdfTextExtractor pdfTextExtractor;
     private final IngestionCapacityLimiter ingestionCapacityLimiter;
@@ -44,6 +47,8 @@ public class DocumentIngestionService {
             DocumentChunkRepository chunkRepository,
             TextChunker chunker,
             HybridRetrievalService retrievalService,
+            LocalEmbeddingService localEmbeddingService,
+            EmbeddingProfileService embeddingProfileService,
             RagLimitsProperties limits,
             BoundedPdfTextExtractor pdfTextExtractor,
             IngestionCapacityLimiter ingestionCapacityLimiter,
@@ -53,6 +58,8 @@ public class DocumentIngestionService {
         this.chunkRepository = chunkRepository;
         this.chunker = chunker;
         this.retrievalService = retrievalService;
+        this.localEmbeddingService = localEmbeddingService;
+        this.embeddingProfileService = embeddingProfileService;
         this.limits = limits;
         this.pdfTextExtractor = pdfTextExtractor;
         this.ingestionCapacityLimiter = ingestionCapacityLimiter;
@@ -334,8 +341,18 @@ public class DocumentIngestionService {
             }
         }
 
-        KnowledgeDocument document = new KnowledgeDocument();
+        // Resolve the profile only after all input and resource-limit checks.
+        // This implementation uses local deterministic feature hashing only.
+        EmbeddingProfile activeProfile =
+                embeddingProfileService.requireActiveLocalProfile();
 
+        Long profileId = activeProfile.getId();
+        if (profileId == null) {
+            throw new IllegalStateException(
+                    "The active embedding profile has no database ID");
+        }
+
+        KnowledgeDocument document = new KnowledgeDocument();
         document.setTitle(title);
         document.setContentType(contentType);
         document.setChunkCount(chunks.size());
@@ -345,21 +362,37 @@ public class DocumentIngestionService {
                 documentRepository.save(document);
 
         for (int i = 0; i < chunks.size(); i++) {
-
             String chunkText = chunks.get(i);
-
-            float[] vector = retrievalService.embed(chunkText);
+            float[] vector = localEmbeddingService.embed(chunkText);
 
             DocumentChunk chunk = new DocumentChunk();
-
             chunk.setDocument(savedDocument);
             chunk.setChunkIndex(i);
             chunk.setContent(chunkText);
+
+            // Preserve the legacy CSV representation during migration.
             chunk.setEmbeddingCsv(
                     retrievalService.serializeVector(vector)
             );
 
-            chunkRepository.save(chunk);
+            DocumentChunk savedChunk = chunkRepository.save(chunk);
+            if (savedChunk == null || savedChunk.getId() == null) {
+                throw new IllegalStateException(
+                        "Persisted document chunk has no database ID");
+            }
+
+            // Vector and profile are written together to satisfy the V2 constraint.
+            int updated = chunkRepository.persistNativeEmbedding(
+                    savedChunk.getId(),
+                    profileId,
+                    localEmbeddingService.serializePgVector(vector)
+            );
+
+            if (updated != 1) {
+                throw new IllegalStateException(
+                        "Expected to persist one native embedding for chunk "
+                                + savedChunk.getId() + ", updated rows: " + updated);
+            }
         }
 
         return savedDocument;

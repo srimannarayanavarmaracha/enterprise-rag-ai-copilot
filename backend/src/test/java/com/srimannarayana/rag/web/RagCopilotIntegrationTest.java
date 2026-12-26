@@ -57,6 +57,7 @@ import com.srimannarayana.rag.rag.AdminDocumentService;
 import com.srimannarayana.rag.repository.DocumentChunkRepository;
 import com.srimannarayana.rag.repository.KnowledgeDocumentRepository;
 import com.srimannarayana.rag.repository.UserAccountRepository;
+import com.srimannarayana.rag.repository.RefreshTokenSessionRepository;
 import com.srimannarayana.rag.security.JwtService;
 import com.srimannarayana.rag.security.TokenRevocationService;
 
@@ -75,6 +76,9 @@ class RagCopilotIntegrationTest {
 
     @Autowired
     private UserAccountRepository userAccountRepository;
+
+    @Autowired
+    private RefreshTokenSessionRepository refreshTokenSessionRepository;
 
     @Autowired
     private KnowledgeDocumentRepository knowledgeDocumentRepository;
@@ -393,29 +397,99 @@ class RagCopilotIntegrationTest {
 
     @Test
     void shouldRejectUnauthenticatedLogoutRequests() throws Exception {
-
         mockMvc.perform(post("/api/v1/auth/logout"))
-                .andExpect(status().isUnauthorized());
+                .andExpect(status().isForbidden());
     }
 
     @Test
     void shouldRevokeTokenAfterLogout() throws Exception {
-
         String email = "logout-" + UUID.randomUUID() + "@example.test";
 
         try (TestDataCleanup cleanup = new TestDataCleanup()) {
             cleanup.trackUser(email);
 
-            String token = registerAndGetToken(email, "Logout Test User");
+            RegisteredSession session =
+                    registerAndGetSession(email, "Logout Test User");
 
             mockMvc.perform(post("/api/v1/auth/logout")
-                            .header("Authorization", "Bearer " + token))
+                            .header("Origin", "http://localhost:3001")
+                            .header("X-Refresh-Request", "1")
+                            .header("Authorization", "Bearer " + session.accessToken())
+                            .cookie(new jakarta.servlet.http.Cookie(
+                                    "refresh_token", session.refreshToken())))
                     .andExpect(status().isNoContent());
 
             mockMvc.perform(get("/api/v1/documents")
-                            .header("Authorization", "Bearer " + token))
+                            .header("Authorization", "Bearer " + session.accessToken()))
+                    .andExpect(status().isUnauthorized());
+
+            mockMvc.perform(post("/api/v1/auth/refresh")
+                            .header("Origin", "http://localhost:3001")
+                            .header("X-Refresh-Request", "1")
+                            .cookie(new jakarta.servlet.http.Cookie(
+                                    "refresh_token", session.refreshToken())))
                     .andExpect(status().isUnauthorized());
         }
+    }
+
+    @Test
+    void shouldRotateRefreshTokenAndDetectReuse() throws Exception {
+        String email = "refresh-" + UUID.randomUUID() + "@example.test";
+
+        try (TestDataCleanup cleanup = new TestDataCleanup()) {
+            cleanup.trackUser(email);
+
+            RegisteredSession session =
+                    registerAndGetSession(email, "Refresh Test User");
+
+            var result = mockMvc.perform(post("/api/v1/auth/refresh")
+                            .header("Origin", "http://localhost:3001")
+                            .header("X-Refresh-Request", "1")
+                            .cookie(new jakarta.servlet.http.Cookie(
+                                    "refresh_token", session.refreshToken())))
+                    .andExpect(status().isOk())
+                    .andReturn();
+
+            var rotatedCookie = result.getResponse().getCookie("refresh_token");
+
+            org.junit.jupiter.api.Assertions.assertNotNull(rotatedCookie);
+            org.junit.jupiter.api.Assertions.assertNotEquals(
+                    session.refreshToken(), rotatedCookie.getValue());
+
+            mockMvc.perform(post("/api/v1/auth/refresh")
+                            .header("Origin", "http://localhost:3001")
+                            .header("X-Refresh-Request", "1")
+                            .cookie(new jakarta.servlet.http.Cookie(
+                                    "refresh_token", session.refreshToken())))
+                    .andExpect(status().isUnauthorized());
+
+            mockMvc.perform(post("/api/v1/auth/refresh")
+                            .header("Origin", "http://localhost:3001")
+                            .header("X-Refresh-Request", "1")
+                            .cookie(new jakarta.servlet.http.Cookie(
+                                    "refresh_token", rotatedCookie.getValue())))
+                    .andExpect(status().isUnauthorized());
+        }
+    }
+
+    @Test
+    void shouldRejectRefreshWithoutValidCsrfHeaders() throws Exception {
+        mockMvc.perform(post("/api/v1/auth/refresh"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .header("Origin", "http://localhost:3001"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .header("Origin", "https://untrusted.example")
+                        .header("X-Refresh-Request", "1"))
+                .andExpect(status().isForbidden());
+
+        mockMvc.perform(post("/api/v1/auth/refresh")
+                        .header("Origin", "http://localhost:3001")
+                        .header("X-Refresh-Request", "1"))
+                .andExpect(status().isUnauthorized());
     }
 
     @Test
@@ -630,6 +704,7 @@ class RagCopilotIntegrationTest {
         String token = registerAndGetToken(email, "Deleted Account User");
 
         var user = userAccountRepository.findByEmail(email).orElseThrow();
+        refreshTokenSessionRepository.deleteByUserAccount_Email(email);
         userAccountRepository.delete(user);
         userAccountRepository.flush();
 
@@ -1021,6 +1096,7 @@ class RagCopilotIntegrationTest {
     // MULTI-USER DOCUMENT ISOLATION TESTS
     // =====================================================
 
+
     @Test
     void shouldIsolateDocumentsBetweenTwoUsers() throws Exception {
 
@@ -1035,6 +1111,7 @@ class RagCopilotIntegrationTest {
 
         String titleA = "private-a-" + UUID.randomUUID() + ".txt";
         String titleB = "private-b-" + UUID.randomUUID() + ".txt";
+        String titleA2 = "private-a-second-" + UUID.randomUUID() + ".txt";
 
         Long documentIdA = ingestDocument(
                 tokenA,
@@ -1048,12 +1125,18 @@ class RagCopilotIntegrationTest {
                 "Zephyr architecture uses Kafka event streaming."
         );
 
-        // User A must see only their own document.
+        ingestDocument(
+                tokenA,
+                titleA2,
+                "A second private document belonging to User A."
+        );
+
+        // User A must see only their own documents.
         mockMvc.perform(get("/api/v1/documents")
                         .header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isOk())
                 .andExpect(jsonPath("$[*].title")
-                        .value(org.hamcrest.Matchers.hasItem(titleA)))
+                        .value(org.hamcrest.Matchers.hasItems(titleA, titleA2)))
                 .andExpect(jsonPath("$[*].title")
                         .value(org.hamcrest.Matchers.not(
                                 org.hamcrest.Matchers.hasItem(titleB))));
@@ -1068,6 +1151,36 @@ class RagCopilotIntegrationTest {
                         .value(org.hamcrest.Matchers.not(
                                 org.hamcrest.Matchers.hasItem(titleA))));
 
+        // User A can retrieve documents using separate pages.
+        mockMvc.perform(get("/api/v1/documents")
+                        .param("page", "0")
+                        .param("size", "1")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].title")
+                        .value(titleA2));
+
+        mockMvc.perform(get("/api/v1/documents")
+                        .param("page", "1")
+                        .param("size", "1")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1))
+                .andExpect(jsonPath("$[0].title")
+                        .value(titleA));
+
+        // Invalid pagination parameters must be rejected.
+        mockMvc.perform(get("/api/v1/documents")
+                        .param("page", "-1")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isBadRequest());
+
+        mockMvc.perform(get("/api/v1/documents")
+                        .param("size", "101")
+                        .header("Authorization", "Bearer " + tokenA))
+                .andExpect(status().isBadRequest());
+
         // User A must not be able to delete User B's document.
         mockMvc.perform(delete("/api/v1/documents/{id}", documentIdB)
                         .header("Authorization", "Bearer " + tokenA))
@@ -1078,6 +1191,7 @@ class RagCopilotIntegrationTest {
                         .header("Authorization", "Bearer " + tokenA))
                 .andExpect(status().isNoContent());
     }
+
 
     @Test
     void shouldPreventCrossUserDocumentRetrieval() throws Exception {
@@ -1347,6 +1461,7 @@ class RagCopilotIntegrationTest {
                 .andExpect(status().isForbidden());
     }
 
+
     @Test
     void shouldAllowSuperAdminToListDocumentsFromAllUsers()
             throws Exception {
@@ -1380,6 +1495,7 @@ class RagCopilotIntegrationTest {
 
         assignRoleForTest(superAdminEmail, UserRole.SUPER_ADMIN);
 
+        // SUPER_ADMIN can list documents from all users.
         mockMvc.perform(get("/api/v1/admin/documents")
                         .header(
                                 "Authorization",
@@ -1390,6 +1506,26 @@ class RagCopilotIntegrationTest {
                         .value(org.hamcrest.Matchers.hasItem(documentTitle)))
                 .andExpect(jsonPath("$[*].uploadedBy")
                         .value(org.hamcrest.Matchers.hasItem(ownerEmail)));
+
+        // SUPER_ADMIN pagination must return a plain JSON array.
+        mockMvc.perform(get("/api/v1/admin/documents")
+                        .param("page", "0")
+                        .param("size", "1")
+                        .header(
+                                "Authorization",
+                                "Bearer " + superAdminToken
+                        ))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.length()").value(1));
+
+        // Invalid pagination parameters must be rejected.
+        mockMvc.perform(get("/api/v1/admin/documents")
+                        .param("size", "101")
+                        .header(
+                                "Authorization",
+                                "Bearer " + superAdminToken
+                        ))
+                .andExpect(status().isBadRequest());
     }
 
     @Test
@@ -1566,6 +1702,7 @@ class RagCopilotIntegrationTest {
     }
 
     private void deleteTestUser(String email) {
+        refreshTokenSessionRepository.deleteByUserAccount_Email(email);
         userAccountRepository.findByEmail(email)
                 .ifPresent(userAccountRepository::delete);
         userAccountRepository.flush();
@@ -1786,7 +1923,19 @@ class RagCopilotIntegrationTest {
                 "fullName", fullName
         ));
     }
+    private record RegisteredSession(
+            String accessToken,
+            String refreshToken
+    ) {}
+
     private String registerAndGetToken(
+            String email,
+            String fullName
+    ) throws Exception {
+        return registerAndGetSession(email, fullName).accessToken();
+    }
+
+    private RegisteredSession registerAndGetSession(
             String email,
             String fullName
     ) throws Exception {
@@ -1803,16 +1952,27 @@ class RagCopilotIntegrationTest {
                         .contentType(MediaType.APPLICATION_JSON)
                         .content(payload))
                 .andExpect(status().isCreated())
-                .andExpect(jsonPath("$.token").isNotEmpty())
+                .andExpect(jsonPath("$.accessToken").isNotEmpty())
                 .andReturn();
 
         JsonNode response = objectMapper.readTree(
                 result.getResponse().getContentAsString()
         );
 
-        return response.get("token").asText();
-    }
+        jakarta.servlet.http.Cookie refreshCookie =
+                result.getResponse().getCookie("refresh_token");
 
+        if (refreshCookie == null || refreshCookie.getValue().isBlank()) {
+            throw new IllegalStateException(
+                    "Registration response did not include a refresh cookie."
+            );
+        }
+
+        return new RegisteredSession(
+                response.get("accessToken").asText(),
+                refreshCookie.getValue()
+        );
+    }
     private Long ingestDocument(
             String token,
             String title,

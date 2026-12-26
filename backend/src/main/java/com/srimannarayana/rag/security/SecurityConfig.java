@@ -1,11 +1,13 @@
 
 package com.srimannarayana.rag.security;
 
+import java.util.Arrays;
 import java.util.List;
 
 import jakarta.servlet.DispatcherType;
 
 import org.springframework.boot.web.servlet.FilterRegistrationBean;
+import org.springframework.beans.factory.annotation.Value;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
 import org.springframework.http.HttpStatus;
@@ -30,9 +32,25 @@ import org.springframework.web.cors.UrlBasedCorsConfigurationSource;
 public class SecurityConfig {
 
     private final JwtAuthFilter jwtAuthFilter;
+    private final List<String> allowedOrigins;
 
-    public SecurityConfig(JwtAuthFilter jwtAuthFilter) {
+    public SecurityConfig(
+            JwtAuthFilter jwtAuthFilter,
+            @Value("${security.cookie.allowed-origins:http://localhost:5173,http://localhost:5174,http://localhost:3000,http://localhost:3001}")
+            String configuredAllowedOrigins
+    ) {
         this.jwtAuthFilter = jwtAuthFilter;
+        this.allowedOrigins = Arrays.stream(configuredAllowedOrigins.split(","))
+                .map(String::trim)
+                .filter(origin -> !origin.isEmpty())
+                .distinct()
+                .toList();
+
+        if (this.allowedOrigins.isEmpty()) {
+            throw new IllegalArgumentException(
+                    "At least one allowed CORS origin must be configured."
+            );
+        }
     }
 
     // Prevent Spring Boot from registering this filter
@@ -76,11 +94,6 @@ public class SecurityConfig {
                         // Allow servlet error dispatches to complete.
                         .dispatcherTypeMatchers(DispatcherType.ERROR).permitAll()
 
-                        // Logout requires a valid authenticated session.
-                        .requestMatchers(
-                                HttpMethod.POST,
-                                "/api/v1/auth/logout"
-                        ).authenticated()
 
                         // Registration and login remain public.
                         .requestMatchers(
@@ -129,11 +142,7 @@ public class SecurityConfig {
 
         CorsConfiguration config = new CorsConfiguration();
 
-        config.setAllowedOrigins(List.of(
-                "http://localhost:5173",
-                "http://localhost:3000",
-                "http://localhost:3001"
-        ));
+        config.setAllowedOrigins(allowedOrigins);
 
         config.setAllowedMethods(List.of(
                 "GET",
@@ -147,10 +156,11 @@ public class SecurityConfig {
         config.setAllowedHeaders(List.of(
                 "Authorization",
                 "Content-Type",
-                "Accept"
+                "Accept",
+                "X-Refresh-Request"
         ));
 
-        config.setAllowCredentials(false);
+        config.setAllowCredentials(true);
         config.setMaxAge(3600L);
 
         UrlBasedCorsConfigurationSource source =

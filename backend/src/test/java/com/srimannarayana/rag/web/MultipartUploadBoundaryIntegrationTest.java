@@ -52,6 +52,9 @@ class MultipartUploadBoundaryIntegrationTest {
     private UserAccountRepository userRepository;
 
     @Autowired
+    private com.srimannarayana.rag.repository.RefreshTokenSessionRepository refreshTokenSessionRepository;
+
+    @Autowired
     private KnowledgeDocumentRepository documentRepository;
 
     @Autowired
@@ -129,6 +132,7 @@ class MultipartUploadBoundaryIntegrationTest {
                     .forEach(document ->
                             adminDocumentService.deleteDocument(document.getId()));
 
+            refreshTokenSessionRepository.deleteByUserAccount_Email(email);
             userRepository.findByEmail(email).ifPresent(userRepository::delete);
             userRepository.flush();
         }
@@ -152,7 +156,7 @@ class MultipartUploadBoundaryIntegrationTest {
         assertEquals(201, response.statusCode(), response.body());
 
         return objectMapper.readTree(response.body())
-                .get("token").asText();
+                .get("accessToken").asText();
     }
 
     private HttpResponse<String> upload(String token, byte[] body)

@@ -16,6 +16,8 @@ import org.springframework.http.HttpStatus;
 import org.springframework.security.access.AccessDeniedException;
 import org.springframework.security.authentication.AnonymousAuthenticationToken;
 import org.springframework.security.core.Authentication;
+import org.springframework.data.domain.PageRequest;
+import org.springframework.web.server.ResponseStatusException;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -57,12 +59,21 @@ public class DocumentController {
 
     @GetMapping
     public List<DocumentResponse> listDocuments(
-            Authentication authentication
+            Authentication authentication,
+            @RequestParam(defaultValue = "0") int page,
+            @RequestParam(defaultValue = "100") int size
     ) {
         String user = getAuthenticatedUser(authentication);
 
+        if (page < 0 || size < 1 || size > 100) {
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Page must be non-negative and size must be between 1 and 100"
+            );
+        }
+
         return documentRepository
-                .findAllByUploadedByOrderByCreatedAtDesc(user)
+                .findPageByUploadedBy(user, PageRequest.of(page, size))
                 .stream()
                 .map(DocumentResponse::from)
                 .toList();

@@ -1,0 +1,33 @@
+spring:
+  flyway:
+      user: ${FLYWAY_DB_USER}
+  datasource:
+    url: ${DB_URL}
+    driver-class-name: ${DB_DRIVER:org.postgresql.Driver}
+    username: ${DB_USER}
+  jpa:
+    hibernate:
+      ddl-auto: validate
+    open-in-view: false
+
+security:
+  jwt:
+    secret: ${JWT_SECRET}
+  cookie:
+    secure: true
+    same-site: ${REFRESH_COOKIE_SAME_SITE:Lax}
+    allowed-origins: ${AUTH_ALLOWED_ORIGINS}
+  refresh-token:
+    expiration-days: ${REFRESH_TOKEN_EXPIRATION_DAYS:7}
+
+server:
+  error:
+    include-message: never
+    include-binding-errors: never
+    include-stacktrace: never
+    include-exception: false
+
+management:
+  endpoint:
+    health:
+      show-details: never
