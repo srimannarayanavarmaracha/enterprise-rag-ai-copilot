@@ -25,6 +25,10 @@ public class DocumentChunk {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String embeddingCsv;
 
+    @ManyToOne(fetch = FetchType.LAZY)
+    @JoinColumn(name = "embedding_profile_id")
+    private EmbeddingProfile embeddingProfile;
+
     public Long getId() { return id; }
     public KnowledgeDocument getDocument() { return document; }
     public void setDocument(KnowledgeDocument document) { this.document = document; }
@@ -34,4 +38,8 @@ public class DocumentChunk {
     public void setContent(String content) { this.content = content; }
     public String getEmbeddingCsv() { return embeddingCsv; }
     public void setEmbeddingCsv(String embeddingCsv) { this.embeddingCsv = embeddingCsv; }
+    public EmbeddingProfile getEmbeddingProfile() { return embeddingProfile; }
+    public void setEmbeddingProfile(EmbeddingProfile embeddingProfile) {
+        this.embeddingProfile = embeddingProfile;
+    }
 }

@@ -11,6 +11,7 @@ import jakarta.servlet.http.HttpServletResponse;
 import java.io.IOException;
 import java.util.List;
 
+import org.springframework.http.MediaType;
 import org.springframework.security.authentication.UsernamePasswordAuthenticationToken;
 import org.springframework.security.core.authority.SimpleGrantedAuthority;
 import org.springframework.security.core.context.SecurityContextHolder;
@@ -20,16 +21,18 @@ import org.springframework.web.filter.OncePerRequestFilter;
 @Component
 public class JwtAuthFilter extends OncePerRequestFilter {
 
-
     private final JwtService jwtService;
     private final UserAccountRepository userAccountRepository;
+    private final TokenRevocationService tokenRevocationService;
 
     public JwtAuthFilter(
             JwtService jwtService,
-            UserAccountRepository userAccountRepository
+            UserAccountRepository userAccountRepository,
+            TokenRevocationService tokenRevocationService
     ) {
         this.jwtService = jwtService;
         this.userAccountRepository = userAccountRepository;
+        this.tokenRevocationService = tokenRevocationService;
     }
 
     @Override
@@ -39,9 +42,7 @@ public class JwtAuthFilter extends OncePerRequestFilter {
             FilterChain filterChain
     ) throws ServletException, IOException {
 
-
         String header = request.getHeader("Authorization");
-
 
         if (header != null
                 && header.startsWith("Bearer ")
@@ -50,19 +51,39 @@ public class JwtAuthFilter extends OncePerRequestFilter {
 
             String token = header.substring(7);
 
-            boolean validToken = jwtService.isValid(token);
+            if (jwtService.isValid(token)) {
+                String tokenId = jwtService.extractTokenId(token);
 
+                boolean revoked;
 
-            if (validToken) {
+                try {
+                    revoked = tokenRevocationService.isRevoked(tokenId);
+                } catch (TokenRevocationUnavailableException ex) {
+                    response.setStatus(
+                            HttpServletResponse.SC_SERVICE_UNAVAILABLE
+                    );
+                    response.setContentType(
+                            MediaType.APPLICATION_PROBLEM_JSON_VALUE
+                    );
+                    response.getWriter().write(
+                            "{\"title\":\"Authentication temporarily unavailable\","
+                                    + "\"status\":503}"
+                    );
+                    return;
+                }
+
+                if (revoked) {
+                    filterChain.doFilter(request, response);
+                    return;
+                }
 
                 String email = jwtService.extractEmail(token);
 
                 userAccountRepository.findByEmail(email)
                         .filter(user -> user.getRole() != null)
-                        .ifPresent(user -> authenticate(user));
+                        .ifPresent(this::authenticate);
             }
         }
-
 
         filterChain.doFilter(request, response);
     }

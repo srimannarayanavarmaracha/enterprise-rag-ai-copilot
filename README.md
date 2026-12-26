@@ -27,7 +27,7 @@ The application allows authenticated users to ingest documents, retrieve relevan
 | Backend | Java 21, Spring Boot 4.2.0 |
 | Security | Spring Security, JWT, BCrypt |
 | AI integration | Spring AI, OpenAI, Google GenAI |
-| Database | PostgreSQL 16, pgvector-compatible configuration |
+| Database | PostgreSQL 16; chunk embeddings currently stored as serialized text |
 | Rate limiting | Redis 7.4 |
 | Frontend | React 19, TypeScript 5.7, Vite 6 |
 | Web server | Nginx |
@@ -72,7 +72,7 @@ The retrieval implementation combines two relevance signals:
 - Vector similarity: 65%.
 - Lexical relevance: 35%.
 
-The configured local embedding dimension is 64. When an embedding model is available, the retrieval service can use it; otherwise, it has a feature-hashing fallback.
+The local feature-hashing fallback uses 64 dimensions. When an embedding model is available, the retrieval service can use its embedding output; otherwise, it falls back to deterministic local feature hashing.
 
 Retrieval combines cosine similarity and lexical overlap and respects document visibility for the authenticated user.
 
@@ -93,7 +93,7 @@ When a chat model is available, the synthesis service can use it to generate an 
 - Login: `POST /api/v1/auth/login`
 - Passwords are stored using BCrypt hashing.
 - Authenticated requests use JWT bearer tokens.
-- The frontend stores the token using the `rag_jwt` local-storage key.
+- The frontend keeps the short-lived access token in React memory; the refresh token is held in an HttpOnly cookie and is not readable by frontend JavaScript.
 
 ### Roles
 
@@ -326,10 +326,27 @@ Create a local environment file:
 Copy-Item .env.example .env
 ```
 
+Generate the Redis ACL and password files required by Compose:
+
+```powershell
+.\scripts\setup-local-secrets.ps1
+```
+
+On Linux or macOS, run:
+
+```bash
+./scripts/setup-local-secrets.sh
+```
+
+The scripts create the Redis ACL/password files, `secrets/db_runtime_password.txt`, `secrets/db_migrator_password.txt`, and a disabled Gemini placeholder when missing. Generated secret values are not displayed. Existing PostgreSQL password files are preserved unless explicitly instructed to rotate them. These files provide credentials; they do not create PostgreSQL roles or grant database privileges.
+
 Edit `.env` locally and configure strong values for:
 
 - `DB_PASSWORD`
 - `JWT_SECRET`
+- Hibernate schema management uses `validate` by default (`JPA_DDL_AUTO=validate`). Flyway owns schema creation and evolution; Hibernate does not automatically update the schema. The opt-in `production` profile also enforces validation, secure refresh cookies, explicit CORS origins, and non-disclosing error responses.
+
+For local development, keep `REFRESH_COOKIE_SECURE=false` and `AUTH_ALLOWED_ORIGINS=http://localhost:3001`. For an HTTPS deployment, use a secure cookie and set the exact trusted frontend origin(s).
 
 The supplied AI provider defaults are `none`. This allows the application to use its fallback behavior without requiring external AI credentials.
 
@@ -369,7 +386,54 @@ If an existing PostgreSQL volume is already in use, preserve it. Set `POSTGRES_V
 
 The volume contains persistent database data. Do not remove it when rebuilding containers.
 
-### 4. Validate and start the application
+### 4. Provision PostgreSQL roles for a fresh installation
+
+This procedure is only for a brand-new application database. Do not use it against an existing application database.
+
+1. Start PostgreSQL after creating the external volume:
+
+   ```powershell
+   docker compose up -d postgres
+   docker compose ps postgres
+   ```
+
+2. Install the pgvector extension in the application database as a PostgreSQL administrator. The Compose image includes pgvector, but the extension must be created in each database before role provisioning:
+
+   ```powershell
+   psql -h 127.0.0.1 -p 5433 -U postgres -d ragcopilot -v ON_ERROR_STOP=1 -c "CREATE EXTENSION IF NOT EXISTS vector WITH SCHEMA public;"
+   if ($LASTEXITCODE -ne 0) { throw "pgvector extension installation failed." }
+   ```
+
+3. From the repository root, provision the restricted database roles as a PostgreSQL administrator:
+
+   ```powershell
+   $ErrorActionPreference = "Stop"
+   $env:RAG_TARGET_DATABASE = "ragcopilot"
+   $env:RAG_RUNTIME_PASSWORD = [System.IO.File]::ReadAllText((Join-Path $PWD "secrets/db_runtime_password.txt")).Trim()
+   $env:RAG_MIGRATOR_PASSWORD = [System.IO.File]::ReadAllText((Join-Path $PWD "secrets/db_migrator_password.txt")).Trim()
+
+   try {
+       psql -h 127.0.0.1 -p 5433 -U postgres -d ragcopilot -v ON_ERROR_STOP=1 -f .\scripts\provision-fresh-database-roles.sql
+       if ($LASTEXITCODE -ne 0) { throw "Database role provisioning failed." }
+   }
+   finally {
+       Remove-Item Env:RAG_TARGET_DATABASE -ErrorAction SilentlyContinue
+       Remove-Item Env:RAG_RUNTIME_PASSWORD -ErrorAction SilentlyContinue
+       Remove-Item Env:RAG_MIGRATOR_PASSWORD -ErrorAction SilentlyContinue
+   }
+   ```
+
+   Authenticate using the PostgreSQL administrator password. For a new Compose volume, this is initially supplied by `DB_PASSWORD`. Changing `DB_PASSWORD` does not change the password of an already initialized PostgreSQL volume.
+
+4. The provisioning script creates the `rag_runtime` and `rag_migrator` roles and their database/schema privileges. It does not create application tables or run Flyway migrations. The backend subsequently runs Flyway V1–V3 using `rag_migrator`; application queries use `rag_runtime`.
+
+**Important:** The script revokes `CREATE` on the `public` schema and `TEMPORARY` on the database from `PUBLIC`. Other database users that require these privileges need explicit administrator grants.
+
+### Existing database: guarded V1 baseline transition
+
+Do not use the fresh-install provisioning script against an existing database. The separate `scripts/provision-database-roles.sql` script is only for the verified legacy state with the complete V1 schema and a Flyway V1 baseline record. It rejects incompatible states, including an existing V2 schema. Back up and verify the database before considering this transition. If the schema or migration history differs, stop and review it.
+
+### 5. Validate and start the application
 
 From the repository root:
 
@@ -390,7 +454,7 @@ View backend logs:
 docker compose logs -f backend
 ```
 
-### 5. Open the application
+### 6. Open the application
 
 | Component | Address |
 |---|---|
@@ -398,7 +462,13 @@ docker compose logs -f backend
 | Backend API | http://localhost:8081 |
 | Backend health | http://localhost:8081/actuator/health |
 
-The backend host port is bound to loopback (`127.0.0.1`). The frontend and PostgreSQL ports are published without an explicit loopback-only binding. Apply appropriate firewall and network restrictions before exposing the application to an untrusted network.
+The frontend, backend, and PostgreSQL host ports are bound to loopback by default. Redis is not published to the host. This Compose file is intended for local development and controlled demonstrations, not as a complete internet-facing production deployment.
+
+### Production profile (pre-deployment gate)
+
+The backend includes an opt-in `production` Spring profile. To activate it, set `SPRING_PROFILES_ACTIVE=production` in `.env` and configure a strong `DB_PASSWORD`, `JWT_SECRET`, HTTPS cookie settings, and exact `AUTH_ALLOWED_ORIGINS`. The profile fails closed on missing database credentials, forces `spring.jpa.hibernate.ddl-auto=validate`, enables secure refresh cookies, and suppresses detailed server errors.
+
+**Database migration:** Flyway V1, V2, and V3 provide the versioned schema migrations. V1 creates the core application tables. V2 adds the embedding profile and pgvector-backed document chunk fields while retaining the legacy `embedding_csv` field. V3 establishes and seeds the active embedding profile. Compose runs Flyway with `rag_migrator`, while application queries use `rag_runtime`. Fresh installations and the guarded V1-baseline transition for eligible existing databases have separate administrator-run role provisioning scripts; see the procedures above. Do not baseline an unknown schema or run the fresh-install script against an existing database. The production profile remains a pre-deployment safeguard, not production certification. See [`docs/PRODUCTION_READINESS.md`](docs/PRODUCTION_READINESS.md).
 
 Register a user through the frontend and sign in to begin uploading documents and asking questions.
 
@@ -482,6 +552,7 @@ enterprise-rag-ai-copilot/
 | `OPENAI_API_KEY` | Optional OpenAI API key |
 | `GEMINI_API_KEY` | Optional Google Gemini API key |
 | `SERVER_PORT` | Backend server port |
+| `SPRING_PROFILES_ACTIVE` | Optional Spring profile; use `production` only after the database schema is provisioned and validated |
 
 Use `.env.example` as the source of truth for the complete environment template and default values.
 
@@ -497,3 +568,7 @@ Use `.env.example` as the source of truth for the complete environment template 
 ## License
 
 This project is licensed under the MIT License. See [LICENSE](LICENSE) for details.
+
+## Production origin and cookie safeguards
+
+When `SPRING_PROFILES_ACTIVE=production` is enabled, startup requires explicitly configured HTTPS browser origins. Localhost, plain-HTTP, path-bearing, and malformed origins are rejected. The production profile forces `Secure` refresh cookies.

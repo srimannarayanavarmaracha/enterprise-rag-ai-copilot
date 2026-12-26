@@ -1,6 +1,9 @@
 spring:
   application:
     name: enterprise-rag-copilot
+  flyway:
+    enabled: ${FLYWAY_ENABLED:false}
+    user: ${FLYWAY_DB_USER:${DB_USER:sa}}
   threads:
     virtual:
       enabled: true
@@ -8,19 +11,19 @@ spring:
     url: ${DB_URL:jdbc:h2:mem:ragcopilot;DB_CLOSE_DELAY=-1;MODE=PostgreSQL}
     driver-class-name: ${DB_DRIVER:org.h2.Driver}
     username: ${DB_USER:sa}
-    password: ${DB_PASSWORD:}
   jpa:
     hibernate:
-      ddl-auto: update
+      ddl-auto: ${JPA_DDL_AUTO:validate}
     open-in-view: false
   servlet:
     multipart:
-      max-file-size: 15MB
-      max-request-size: 15MB
+      max-file-size: ${rag.http.multipart-max-file-bytes}B
+      max-request-size: ${rag.http.multipart-max-request-bytes}B
   ai:
     model:
       chat: ${AI_CHAT_PROVIDER:none}
       embedding: ${AI_EMBEDDING_PROVIDER:none}
+      "embedding.text": ${AI_EMBEDDING_PROVIDER:none}
     vectorstore:
       pgvector:
         initialize-schema: ${PGVECTOR_INIT_SCHEMA:false}
@@ -29,8 +32,35 @@ spring:
     google:
       genai:
         api-key: ${GEMINI_API_KEY:disabled}
+        chat:
+          model: ${GEMINI_CHAT_MODEL:gemini-3.5-flash-lite}
+        embedding:
+          api-key: ${GEMINI_API_KEY:disabled}
   autoconfigure:
     exclude: ${AI_AUTOCONFIG_EXCLUDE:org.springframework.ai.vectorstore.pgvector.autoconfigure.PgVectorStoreAutoConfiguration}
+
+# Centralized resource limits. Units are encoded in the property names.
+rag:
+  ingestion:
+    max-title-code-points: 255 # Unicode code points for document titles and uploaded filenames; bounded by the title column.
+    max-raw-text-bytes: 262144 # UTF-8 bytes in decoded raw-text content.
+    max-pdf-pages: 500 # Maximum number of PDF pages.
+    max-extracted-text-bytes: 15728640 # UTF-8 bytes extracted from a PDF.
+    max-chunks: 500 # Maximum chunks created for one document.
+    max-chunk-bytes: 8192 # Maximum UTF-8 bytes passed to the embedding provider per chunk.
+    max-concurrent-ingestions: 4 # Maximum active document ingestion pipelines per application instance.
+    max-concurrent-pdf-ingestions: 2 # Concurrent PDF parse/embedding pipelines per application instance.
+    chunk-size-words: 120 # Words per chunk; preserves current chunking behavior.
+    chunk-overlap-words: 25 # Overlapping words; preserves current chunking behavior.
+  http:
+    raw-text-max-body-bytes: 2097152 # Wire bytes for raw-text JSON requests.
+    multipart-max-file-bytes: 15728640 # Maximum uploaded file size in bytes (15 MiB).
+    multipart-max-request-bytes: 16777216 # Maximum multipart request size in bytes (16 MiB including framing).
+    max-concurrent-multipart-requests: 2 # Concurrent multipart requests entering parsing and ingestion per application instance.
+  chat:
+    max-question-code-points: 512 # Provisional Unicode code-point limit.
+    max-concurrent-requests: 4 # Maximum active synchronous and streaming chat operations per application instance.
+    max-request-body-bytes: 16384 # Maximum JSON wire-body size for chat requests (16 KiB).
 
 server:
   port: ${SERVER_PORT:8081}
@@ -38,7 +68,13 @@ server:
 security:
   jwt:
     secret: ${JWT_SECRET}
-    expiration-seconds: 86400
+    expiration-seconds: ${JWT_EXPIRATION_SECONDS:900}
+  refresh-token:
+    expiration-days: ${REFRESH_TOKEN_EXPIRATION_DAYS:7}
+  cookie:
+    secure: ${REFRESH_COOKIE_SECURE:false}
+    same-site: ${REFRESH_COOKIE_SAME_SITE:Lax}
+    allowed-origins: ${AUTH_ALLOWED_ORIGINS:http://localhost:5173,http://localhost:5174,http://localhost:3000,http://localhost:3001}
   trusted-proxy-ip: ${TRUSTED_PROXY_IP:}
 
 management:

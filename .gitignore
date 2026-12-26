@@ -25,3 +25,20 @@ data/
 
 # TypeScript build metadata
 *.tsbuildinfo
+
+# Local Docker secrets
+/secrets/
+
+# Local editor/source backups
+*.stage5-backup
+
+# Keep versioned database migrations and role provisioning in Git
+!backend/src/main/resources/db/migration/
+!backend/src/main/resources/db/migration/*.sql
+!scripts/provision-database-roles.sql
+!scripts/provision-fresh-database-roles.sql
+
+# Exclude local editor and database backup artifacts
+*.bak
+*.bak.*
+*.backup-*

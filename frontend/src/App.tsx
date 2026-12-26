@@ -26,17 +26,52 @@ interface RagAnswer {
 }
 
 interface AuthResponse {
-  token: string;
+  accessToken: string;
   email: string;
   fullName: string;
 }
 
 const API_BASE = import.meta.env.VITE_API_BASE || '';
 
+let refreshPromise: Promise<AuthResponse | null> | null = null;
+
+function refreshSession(): Promise<AuthResponse | null> {
+  if (!refreshPromise) {
+    refreshPromise = fetch(`${API_BASE}/api/v1/auth/refresh`, {
+      method: 'POST',
+      credentials: 'include',
+      headers: {
+        'X-Refresh-Request': '1'
+      }
+    })
+      .then(async (response): Promise<AuthResponse | null> => {
+        if (response.status === 401 || response.status === 403) {
+          return null;
+        }
+
+        if (!response.ok) {
+          throw new Error(`Session refresh failed (${response.status}).`);
+        }
+
+        const data: AuthResponse = await response.json();
+
+        if (!data.accessToken) {
+          throw new Error('Refresh response did not contain an access token.');
+        }
+
+        return data;
+      })
+      .finally(() => {
+        refreshPromise = null;
+      });
+  }
+
+  return refreshPromise;
+}
+
 export default function App() {
-  const [token, setToken] = useState<string>(
-    () => localStorage.getItem('rag_jwt') || ''
-  );
+  const [token, setToken] = useState('');
+  const [authInitializing, setAuthInitializing] = useState(true);
 
   const [isRegistering, setIsRegistering] = useState(false);
 
@@ -63,8 +98,6 @@ export default function App() {
   const [chatLoading, setChatLoading] = useState(false);
 
   const signOut = useCallback(() => {
-    localStorage.removeItem('rag_jwt');
-
     setToken('');
     setEmail('');
     setPassword('');
@@ -78,6 +111,44 @@ export default function App() {
     setError('');
     setSuccess('');
   }, []);
+
+  async function handleManualSignOut() {
+    let revocationConfirmed = false;
+
+    try {
+      const headers = new Headers({
+        'X-Refresh-Request': '1'
+      });
+
+      if (token) {
+        headers.set('Authorization', `Bearer ${token}`);
+      }
+
+      const response = await fetch(
+        `${API_BASE}/api/v1/auth/logout`,
+        {
+          method: 'POST',
+          credentials: 'include',
+          headers
+        }
+      );
+
+      revocationConfirmed = response.ok || response.status === 401;
+    } catch {
+      revocationConfirmed = false;
+    }
+
+    // Always clear this browser's in-memory credentials.
+    signOut();
+
+    if (revocationConfirmed) {
+      setSuccess('You have signed out.');
+    } else {
+      setError(
+        'You were signed out on this device, but server-side token revocation could not be confirmed. Please try again when the service is available.'
+      );
+    }
+  }
 
   async function getErrorMessage(response: Response): Promise<string> {
     try {
@@ -123,6 +194,7 @@ export default function App() {
 
       const response = await fetch(`${API_BASE}${endpoint}`, {
         method: 'POST',
+        credentials: 'include',
         headers: {
           'Content-Type': 'application/json'
         },
@@ -135,12 +207,13 @@ export default function App() {
 
       const data: AuthResponse = await response.json();
 
-      if (!data.token) {
-        throw new Error('Authentication response did not contain a token.');
+      if (!data.accessToken) {
+        throw new Error('Authentication response did not contain an access token.');
       }
 
-      localStorage.setItem('rag_jwt', data.token);
-      setToken(data.token);
+      setToken(data.accessToken);
+      setEmail(data.email);
+      setFullName(data.fullName);
 
       setPassword('');
       setError('');
@@ -165,19 +238,57 @@ export default function App() {
   // LOAD USER DOCUMENTS
   // =========================
 
-  const loadDocs = useCallback(async (jwt: string) => {
+  const authorizedFetch = useCallback(async (
+    url: string,
+    init: RequestInit = {}
+  ): Promise<Response> => {
+    const send = (jwt: string) => {
+      const headers = new Headers(init.headers);
+      headers.set('Authorization', `Bearer ${jwt}`);
+
+      return fetch(url, {
+        ...init,
+        credentials: 'include',
+        headers
+      });
+    };
+
+    const initialToken = token;
+    let response = await send(initialToken);
+
+    if (response.status !== 401) {
+      return response;
+    }
+
+    const refreshed = await refreshSession();
+
+    if (!refreshed) {
+      signOut();
+      setError('Your session has expired. Please sign in again.');
+      return response;
+    }
+
+    setToken(refreshed.accessToken);
+    setEmail(refreshed.email);
+    setFullName(refreshed.fullName);
+
+    response = await send(refreshed.accessToken);
+
+    if (response.status === 401) {
+      signOut();
+      setError('Your session has expired. Please sign in again.');
+    }
+
+    return response;
+  }, [token, signOut]);
+
+  const loadDocs = useCallback(async () => {
     setDocsLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE}/api/v1/documents`, {
-        headers: {
-          Authorization: `Bearer ${jwt}`
-        }
-      });
+      const response = await authorizedFetch(`${API_BASE}/api/v1/documents`);
 
       if (response.status === 401) {
-        signOut();
-        setError('Your session has expired. Please sign in again.');
         return;
       }
 
@@ -201,11 +312,40 @@ export default function App() {
     } finally {
       setDocsLoading(false);
     }
-  }, [signOut]);
+  }, [authorizedFetch]);
+
+  useEffect(() => {
+    let active = true;
+
+    refreshSession()
+      .then((session) => {
+        if (!active || !session) {
+          return;
+        }
+
+        setToken(session.accessToken);
+        setEmail(session.email);
+        setFullName(session.fullName);
+      })
+      .catch(() => {
+        if (active) {
+          setError('Unable to restore your session. Please try signing in again.');
+        }
+      })
+      .finally(() => {
+        if (active) {
+          setAuthInitializing(false);
+        }
+      });
+
+    return () => {
+      active = false;
+    };
+  }, []);
 
   useEffect(() => {
     if (token) {
-      loadDocs(token);
+      loadDocs();
     }
   }, [token, loadDocs]);
 
@@ -227,13 +367,12 @@ export default function App() {
     setIngestLoading(true);
 
     try {
-      const response = await fetch(
+      const response = await authorizedFetch(
         `${API_BASE}/api/v1/documents/text`,
         {
           method: 'POST',
           headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${token}`
+            'Content-Type': 'application/json'
           },
           body: JSON.stringify({
             title: docTitle.trim(),
@@ -243,8 +382,6 @@ export default function App() {
       );
 
       if (response.status === 401) {
-        signOut();
-        setError('Your session has expired. Please sign in again.');
         return;
       }
 
@@ -262,7 +399,7 @@ export default function App() {
 
       setSuccess('Document ingested successfully.');
 
-      await loadDocs(token);
+      await loadDocs();
     } catch (err) {
       setError(
         err instanceof Error
@@ -293,11 +430,10 @@ export default function App() {
     setChatLoading(true);
 
     try {
-      const response = await fetch(`${API_BASE}/api/v1/chat/ask`, {
+      const response = await authorizedFetch(`${API_BASE}/api/v1/chat/ask`, {
         method: 'POST',
         headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${token}`
+          'Content-Type': 'application/json'
         },
         body: JSON.stringify({
           question: question.trim(),
@@ -306,8 +442,6 @@ export default function App() {
       });
 
       if (response.status === 401) {
-        signOut();
-        setError('Your session has expired. Please sign in again.');
         return;
       }
 
@@ -336,6 +470,17 @@ export default function App() {
   // =========================
   // AUTHENTICATION SCREEN
   // =========================
+
+  if (authInitializing) {
+    return (
+      <div className="container" style={{ maxWidth: 440, marginTop: 60 }}>
+        <div className="card">
+          <h1 style={{ marginTop: 0 }}>Enterprise RAG Copilot</h1>
+          <p>Restoring your session...</p>
+        </div>
+      </div>
+    );
+  }
 
   if (!token) {
     return (
@@ -475,7 +620,7 @@ export default function App() {
           </p>
         </div>
 
-        <button className="btn" onClick={signOut}>
+        <button className="btn" onClick={handleManualSignOut}>
           Sign Out
         </button>
       </div>

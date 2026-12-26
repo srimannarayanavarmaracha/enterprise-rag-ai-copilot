@@ -1,4 +1,4 @@
-﻿node_modules/
+node_modules/
 dist/
 .vite/
 coverage/
@@ -7,3 +7,4 @@ coverage/
 .idea/
 .vscode/
 .DS_Store
+*.stage5-backup
