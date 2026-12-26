@@ -1,61 +1,54 @@
 # Review and Verification Report
 
-## Scope
+## Reviewed revision
 
-Reviewed the uploaded `enterprise-rag-ai-copilot-review.zip` (104 entries) in an isolated workspace. The source archive and the user's original local checkout were not modified. The ZIP contains no `.git` history, local `.env`, Docker secrets, or live database volume.
+- Repository: `srimannarayana-varmaracha/enterprise-rag-ai-copilot`
+- Target branch: `main`
+- Reviewed commit: `73861b9c3a3cee668f417ee09da8b05c1ac76084` (merge of PR #2)
+- Review date: 2026-12-26
+- Scope: read-only review of repository documentation, CI workflow, RAG retrieval implementation, pgvector migrations/repository queries, and authentication safeguards.
 
-## Changes included
+## Current implementation summary
 
-1. Configurable exact-origin CORS and a dedicated test for configured origins and empty-origin rejection.
-2. Local Compose host ports bind to loopback; Redis is not published; PostgreSQL data uses an explicitly named external volume.
-3. PowerShell and POSIX scripts bootstrap Redis password/ACL files without printing secrets. The POSIX script is executable in this release archive.
-4. CI uses read-only repository permissions, concurrency cancellation, job timeouts, Maven `verify`, and frontend `npm ci`/build.
-5. Removed generated TypeScript metadata and local frontend backup files from the release archive; Docker and Git ignore rules exclude those artifacts.
-6. Documentation now accurately describes in-memory access-token storage, text-serialized embeddings, current retrieval limitations, local Compose scope, and deployment prerequisites.
-7. Added an opt-in `production` Spring profile that forces Hibernate `validate`, requires explicit DB credentials and CORS origins, enables secure refresh cookies, and suppresses detailed server errors. Compose can activate it through `SPRING_PROFILES_ACTIVE`.
-8. Added Dependabot update schedules for GitHub Actions, Maven, npm, and Docker dependencies.
-9. Added a production-readiness assessment with remaining release blockers and verification boundaries.
-10. Fixed a production override defect: Compose no longer forces `REFRESH_COOKIE_SECURE=false`; production profile secure-cookie policy can now take effect.
-11. Compose now requires an explicit `AUTH_ALLOWED_ORIGINS` value, and a production-only startup guard rejects localhost and non-HTTPS origins. Added unit tests for the guard.
+1. **Application stack:** Java 21, Spring Boot 4.2, React 19, TypeScript, PostgreSQL 16, pgvector, Redis, Docker Compose, and Nginx.
+2. **Authentication:** short-lived JWT access tokens; HttpOnly refresh cookie; refresh tokens stored as hashes and rotated server-side; reuse detection and token-family revocation.
+3. **Authorization:** role-based access and user ownership filtering for private documents.
+4. **RAG storage:** versioned embedding profiles and a 768-dimensional pgvector column on the existing `document_chunks` table. The legacy `embedding_csv` field is retained.
+5. **Embedding implementation:** deterministic local signed feature hashing. It is zero-network and reproducible, but it is not a trained semantic embedding model.
+6. **Retrieval:** PostgreSQL cosine-distance candidate retrieval with SQL owner/system visibility filters, bounded candidate counts, and application-side hybrid ranking (65% vector, 35% lexical).
+7. **Resource protection:** bounded request sizes, document/PDF ingestion, chunking, embedding inputs, and chat/ingestion concurrency.
+8. **Migrations:** Flyway V1–V3; Hibernate schema mode is validation rather than automatic schema mutation.
+9. **Deployment:** supplied Compose configuration is intended for local development and controlled demonstrations, not direct internet-facing production.
 
-## Checks performed in this workspace
+## Verification evidence available
 
 | Check | Result |
 |---|---|
-| Original ZIP integrity and safe extraction | PASS |
-| Maven `pom.xml` XML parsing | PASS |
-| Frontend `package.json` and lockfile JSON parsing | PASS |
-| Compose, Spring configuration, CI, and Dependabot YAML parsing | PASS |
-| Production profile fail-closed configuration assertions | PASS |
-| POSIX Redis setup script syntax | PASS |
-| Production origin guard Java runtime harness | PASS (1 valid origin accepted; 8 invalid origins rejected) |
-| Production origin guard JUnit suite | ADDED; full Maven execution blocked by unavailable Maven distribution download |
-| POSIX Redis secret generation, file permissions, overwrite guard, and explicit rotation | PASS |
-| Text-file trailing-whitespace scan | PASS |
-| Basic scan for private-key, AWS-key, and JWT-shaped credential patterns | No matches |
-| Backend Maven verification | BLOCKED: Maven distribution could not be downloaded from Maven Central in this environment |
-| Frontend dependency install/build | BLOCKED: offline npm install reports uncached registry packages; no build result is claimed |
-| Docker Compose validation/build/runtime | NOT RUN: Docker is unavailable in this environment |
+| Backend `mvnw -o clean verify` | PASS: 211 tests, 0 failures/errors/skips (reported local run) |
+| Targeted PostgreSQL Flyway baseline/role-transition test | PASS: 11 tests, 0 failures/errors/skips |
+| Frontend `npm run build` | PASS: TypeScript and Vite production build |
+| PR #2 CI | PASS: backend-test and frontend-build |
+| Post-merge CI on `73861b9` | PASS: backend-test and frontend-build |
+| Production deployment and internet-facing security tests | NOT VERIFIED |
+| Production database migration | NOT performed as part of this review |
 
-The project owner previously reported a successful local run of 144 backend tests. That result is historical evidence for the local checkout and does not verify the modifications in this archive. The new production-origin guard logic was independently compiled and exercised with a lightweight Java harness; its JUnit tests remain to be run by Maven CI. The static secret-pattern scan found only the intentionally fixed test-profile JWT fixture and the runtime-generated Redis password assignment; neither is a production credential.
+Post-merge CI: [GitHub Actions run](https://github.com/srimannarayana-varmaracha/enterprise-rag-ai-copilot/actions/runs/51919283732).
 
-## Remaining production blockers
+## Documentation corrections identified
 
-- No versioned Flyway/Liquibase migrations or tested baseline strategy for existing databases.
-- Retrieval stores embeddings as CSV text and performs bounded in-memory scoring; pgvector database-native ANN retrieval is not implemented in the current path.
-- Production infrastructure still needs TLS ingress, managed secrets, backup/restore drills, resource limits, monitoring/alerting, disaster recovery, and operational procedures.
-- GitHub Actions should be pinned to verified immutable commit SHAs; dependency/container vulnerability scanning and remediation policy should be added.
-- Backend/frontend builds, Docker builds, Compose validation, and end-to-end tests must run in a network-enabled CI environment; production-profile startup must be tested against a migrated PostgreSQL schema.
+- The README previously described serialized CSV embeddings as the active retrieval implementation and a 64-dimensional fallback. It now describes the 768-dimensional local feature-hashing profile and pgvector retrieval.
+- ADR-001 previously marked pgvector as deferred. It now records the implemented additive migration and retrieval design, while retaining outstanding quality, backfill, and operational acceptance criteria.
+- The production-readiness assessment previously described the old CSV-only retrieval path and stale test counts. It now records the current implementation and separates verified CI/local evidence from unverified production claims.
 
-## Release assessment
+## Remaining limitations
 
-This is an improved **release candidate for review and local verification**, not a production-certified deployment. The `production` profile is a fail-closed configuration gate; it is not a substitute for database migrations or operational readiness. The origin guard and cookie override fix address configuration hazards, but need execution in CI before release sign-off. Do not activate it until the database schema is provisioned and validated. The ZIP excludes Git history; reconcile reviewed files into the original checkout and inspect the diff before any commit or push.
+- Local feature hashing is not a neural semantic embedding model.
+- Existing chunks without pgvector embeddings can enter bounded lexical-only candidate retrieval; no destructive legacy-column cleanup is proposed.
+- Retrieval quality and scale need representative recall@k, ranking, query-plan, and load evaluation.
+- Production operations still require TLS, managed secrets, automated backups/recovery, monitoring, vulnerability scanning, and staging deployment verification.
+- Dependabot Docker update runs have failed and should be investigated.
+- GitHub branch protection/rulesets are not enabled; consider requiring PRs and passing CI for `main`.
 
+## Review boundary
 
-## Retrieval codec hardening (2026-12-21)
-
-- Embedding serialization now rejects non-finite values and vectors outside the supported defensive dimension range.
-- Deserialization rejects malformed, non-finite, empty-token, and over-dimension stored vectors; these rows fall back to lexical-only scoring rather than propagating NaN/Infinity into ranking.
-- Equal hybrid scores now use chunk ID as a stable tie-breaker.
-- Added `HybridRetrievalVectorCodecTest` for round-trip, malformed/non-finite input, and dimension-boundary behavior. Maven execution remains blocked in this workspace by unavailable Maven Central access; the test is committed to the candidate source but is not reported as executed.
-- Added ADR-001 documenting the safe, additive pgvector migration path. No schema migration was applied because the archive contains no production schema/data baseline and existing local database data must be preserved.
+This was a read-only repository review followed by documentation alignment on a separate branch. No application source code, database, Docker resources, secrets, or production environment were changed. The local working tree and pre-existing untracked files were not intentionally modified.
