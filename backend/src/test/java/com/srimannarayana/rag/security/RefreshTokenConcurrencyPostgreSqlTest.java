@@ -39,7 +39,7 @@ class RefreshTokenConcurrencyPostgreSqlTest {
     private static final PostgreSQLContainer POSTGRES =
             new PostgreSQLContainer(
                     DockerImageName.parse("pgvector/pgvector:pg16")
-            ).withImagePullPolicy(image -> false);
+            );
 
     @DynamicPropertySource
     static void configureDataSource(DynamicPropertyRegistry registry) {
