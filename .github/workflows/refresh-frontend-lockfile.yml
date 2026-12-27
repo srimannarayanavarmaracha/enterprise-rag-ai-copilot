@@ -1,0 +1,39 @@
+name: Temporary frontend lockfile refresh
+
+on:
+  push:
+    branches:
+      - repair/frontend-toolchain-2026-12-27
+
+permissions:
+  contents: write
+
+concurrency:
+  group: frontend-lockfile-refresh
+  cancel-in-progress: false
+
+jobs:
+  refresh-lockfile:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: true
+      - uses: actions/setup-node@v7
+        with:
+          node-version: '26'
+      - name: Regenerate the npm lockfile without running package scripts
+        working-directory: ./frontend
+        run: npm install --package-lock-only --ignore-scripts --no-audit --no-fund
+      - name: Commit the generated lockfile
+        run: |
+          if git diff --quiet -- frontend/package-lock.json; then
+            echo "The lockfile is already current."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add frontend/package-lock.json
+          git commit -m "chore(frontend): regenerate dependency lockfile"
+          git push origin HEAD:repair/frontend-toolchain-2026-12-27
