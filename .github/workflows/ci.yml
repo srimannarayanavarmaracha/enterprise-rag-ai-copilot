@@ -24,6 +24,8 @@ jobs:
           distribution: 'temurin'
           java-version: '21'
           cache: 'maven'
+      - name: Pull PostgreSQL pgvector test image
+        run: docker pull pgvector/pgvector:pg16
       - name: Run RAG Backend Tests
         working-directory: ./backend
         run: chmod +x mvnw && ./mvnw -B verify
