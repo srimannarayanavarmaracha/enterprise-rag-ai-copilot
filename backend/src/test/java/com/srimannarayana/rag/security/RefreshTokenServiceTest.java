@@ -105,6 +105,20 @@ class RefreshTokenServiceTest {
     }
 
     @Test
+    void shouldRejectWellFormedButUnknownRefreshToken() {
+        String unknownToken = "B".repeat(43);
+
+        RefreshTokenService.RotationResult result =
+                refreshTokenService.rotate(unknownToken);
+
+        assertEquals(
+                RefreshTokenService.RotationStatus.INVALID,
+                result.status()
+        );
+        assertNull(result.refreshToken());
+    }
+
+    @Test
     void shouldRejectExpiredRefreshToken() throws Exception {
         UserAccount user = createUser();
 

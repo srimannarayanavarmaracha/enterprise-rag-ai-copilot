@@ -11,6 +11,8 @@ import org.springframework.http.ResponseEntity;
 
 import com.srimannarayana.rag.config.RagLimitsProperties;
 import com.srimannarayana.rag.exception.ChatCapacityException;
+import com.srimannarayana.rag.exception.IngestionCapacityException;
+import com.srimannarayana.rag.exception.PdfIngestionCapacityException;
 
 import org.junit.jupiter.api.Test;
 
@@ -57,6 +59,44 @@ class ChatCapacityLimiterTest {
 
         assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
         assertEquals("Service Unavailable", response.getBody().getTitle());
+    }
+
+    @Test
+    void mapsIngestionCapacityExceptionToServiceUnavailable() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+
+        ResponseEntity<ProblemDetail> response =
+                handler.handleIngestionCapacity(new IngestionCapacityException());
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertEquals("Service Unavailable", response.getBody().getTitle());
+        assertEquals(
+                "Document ingestion capacity is temporarily unavailable",
+                response.getBody().getDetail()
+        );
+        assertEquals(
+                java.net.URI.create("https://httpstatuses.com/503"),
+                response.getBody().getType()
+        );
+    }
+
+    @Test
+    void mapsPdfIngestionCapacityExceptionToServiceUnavailable() {
+        GlobalExceptionHandler handler = new GlobalExceptionHandler();
+
+        ResponseEntity<ProblemDetail> response =
+                handler.handlePdfIngestionCapacity(new PdfIngestionCapacityException());
+
+        assertEquals(HttpStatus.SERVICE_UNAVAILABLE, response.getStatusCode());
+        assertEquals("Service Unavailable", response.getBody().getTitle());
+        assertEquals(
+                "PDF processing capacity is temporarily unavailable",
+                response.getBody().getDetail()
+        );
+        assertEquals(
+                java.net.URI.create("https://httpstatuses.com/503"),
+                response.getBody().getType()
+        );
     }
 
     private static RagLimitsProperties limits(int maxConcurrentRequests) {

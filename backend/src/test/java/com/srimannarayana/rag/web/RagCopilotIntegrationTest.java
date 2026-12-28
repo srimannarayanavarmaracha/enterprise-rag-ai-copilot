@@ -64,6 +64,8 @@ import com.srimannarayana.rag.security.TokenRevocationService;
 import tools.jackson.databind.JsonNode;
 import tools.jackson.databind.ObjectMapper;
 
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.options;
+
 @SpringBootTest
 @ActiveProfiles("test")
 class RagCopilotIntegrationTest {
@@ -411,13 +413,22 @@ class RagCopilotIntegrationTest {
             RegisteredSession session =
                     registerAndGetSession(email, "Logout Test User");
 
-            mockMvc.perform(post("/api/v1/auth/logout")
+            var logoutResult = mockMvc.perform(post("/api/v1/auth/logout")
                             .header("Origin", "http://localhost:3001")
                             .header("X-Refresh-Request", "1")
                             .header("Authorization", "Bearer " + session.accessToken())
                             .cookie(new jakarta.servlet.http.Cookie(
                                     "refresh_token", session.refreshToken())))
-                    .andExpect(status().isNoContent());
+                    .andExpect(status().isNoContent())
+                    .andReturn();
+
+            var clearedCookie = logoutResult.getResponse().getCookie("refresh_token");
+
+            org.junit.jupiter.api.Assertions.assertNotNull(clearedCookie);
+            org.junit.jupiter.api.Assertions.assertEquals("", clearedCookie.getValue());
+            org.junit.jupiter.api.Assertions.assertEquals("/api/v1/auth", clearedCookie.getPath());
+            org.junit.jupiter.api.Assertions.assertTrue(clearedCookie.isHttpOnly());
+            org.junit.jupiter.api.Assertions.assertTrue(clearedCookie.getMaxAge() == 0);
 
             mockMvc.perform(get("/api/v1/documents")
                             .header("Authorization", "Bearer " + session.accessToken()))
@@ -1678,6 +1689,50 @@ class RagCopilotIntegrationTest {
                         )));
     }
 
+    @Test
+    void shouldAllowCorsPreflightFromConfiguredOrigin() throws Exception {
+        mockMvc.perform(options("/api/v1/auth/refresh")
+                        .header("Origin", "http://localhost:3001")
+                        .header("Access-Control-Request-Method", "POST")
+                        .header(
+                                "Access-Control-Request-Headers",
+                                "authorization,content-type,x-refresh-request"
+                        ))
+                .andExpect(status().isOk())
+                .andExpect(header().string(
+                        "Access-Control-Allow-Origin",
+                        "http://localhost:3001"
+                ))
+                .andExpect(header().string(
+                        "Access-Control-Allow-Credentials",
+                        "true"
+                ))
+                .andExpect(header().string(
+                        "Access-Control-Allow-Methods",
+                        org.hamcrest.Matchers.containsString("POST")
+                ))
+                .andExpect(header().string(
+                        "Access-Control-Allow-Headers",
+                        org.hamcrest.Matchers.containsString("x-refresh-request")
+                ));
+    }
+
+    @Test
+    void shouldRejectCorsPreflightFromUntrustedOrigin() throws Exception {
+        mockMvc.perform(options("/api/v1/auth/refresh")
+                        .header("Origin", "https://untrusted.example")
+                        .header("Access-Control-Request-Method", "POST")
+                        .header(
+                                "Access-Control-Request-Headers",
+                                "x-refresh-request"
+                        ))
+                .andExpect(status().isForbidden())
+                .andExpect(header().doesNotExist(
+                        "Access-Control-Allow-Origin"
+                ));
+    }
+
+
     // =====================================================
     // TEST HELPER METHODS
     // =====================================================
@@ -1999,4 +2054,5 @@ class RagCopilotIntegrationTest {
 
         return response.get("id").asLong();
     }
+
 }

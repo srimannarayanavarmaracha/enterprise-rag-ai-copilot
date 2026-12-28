@@ -1,0 +1,20 @@
+﻿Title: Example Reliability Engineering Notes
+
+The Acme Orders service accepts customer orders and stores them in PostgreSQL.
+Each order has a unique idempotency key so that retrying the same request does not
+create a duplicate order.
+
+The inventory service reserves stock before an order is confirmed. Updates use
+optimistic locking so concurrent requests cannot silently overwrite one another.
+
+The service publishes order-created events through a transactional outbox.
+A background publisher sends pending events to the message broker. Consumers
+record processed event identifiers so that redelivery does not repeat business
+side effects.
+
+When a message cannot be processed after the configured retry policy, it is
+sent to a dead-letter queue for investigation. Operators monitor queue depth,
+processing failures, and request latency.
+
+The purpose of these controls is to improve correctness under retries,
+concurrency, and temporary downstream failures.
