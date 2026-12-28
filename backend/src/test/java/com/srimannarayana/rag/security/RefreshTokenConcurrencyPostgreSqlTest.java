@@ -27,8 +27,8 @@ import org.testcontainers.utility.DockerImageName;
 import static org.junit.jupiter.api.Assertions.*;
 
 @SpringBootTest(properties = {
-        "spring.flyway.enabled=false",
-        "spring.jpa.hibernate.ddl-auto=create"
+        "spring.flyway.enabled=true",
+        "spring.jpa.hibernate.ddl-auto=validate"
 })
 @ActiveProfiles({"test", "postgres-concurrency"})
 @DirtiesContext(classMode = DirtiesContext.ClassMode.AFTER_CLASS)
@@ -39,7 +39,9 @@ class RefreshTokenConcurrencyPostgreSqlTest {
     private static final PostgreSQLContainer POSTGRES =
             new PostgreSQLContainer(
                     DockerImageName.parse("pgvector/pgvector:pg16")
-            ).withImagePullPolicy(image -> false);
+            )
+                    .withImagePullPolicy(image -> false)
+                    .withInitScript("db/test-bootstrap.sql");
 
     @DynamicPropertySource
     static void configureDataSource(DynamicPropertyRegistry registry) {
@@ -48,6 +50,10 @@ class RefreshTokenConcurrencyPostgreSqlTest {
         registry.add("spring.datasource.password", POSTGRES::getPassword);
         registry.add("spring.datasource.driver-class-name",
                 () -> "org.postgresql.Driver");
+
+        // Use only the isolated Testcontainers database for Flyway.
+        registry.add("spring.flyway.user", POSTGRES::getUsername);
+        registry.add("spring.flyway.password", POSTGRES::getPassword);
     }
 
     @Autowired

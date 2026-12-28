@@ -1,0 +1,1 @@
+CREATE ROLE rag_runtime NOLOGIN;

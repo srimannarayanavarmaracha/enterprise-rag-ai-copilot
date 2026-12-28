@@ -35,6 +35,7 @@ data/
 # Keep versioned database migrations and role provisioning in Git
 !backend/src/main/resources/db/migration/
 !backend/src/main/resources/db/migration/*.sql
+!backend/src/test/resources/db/test-bootstrap.sql
 !scripts/provision-database-roles.sql
 !scripts/provision-fresh-database-roles.sql
 
