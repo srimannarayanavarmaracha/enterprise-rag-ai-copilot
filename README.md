@@ -24,9 +24,9 @@ The application allows authenticated users to ingest documents, retrieve relevan
 
 | Layer | Technologies |
 |---|---|
-| Backend | Java 21, Spring Boot 4.2.0 |
+| Backend | Java 21, Spring Boot 4.2.1 |
 | Security | Spring Security, JWT, BCrypt |
-| AI integration | Spring AI, OpenAI, Google GenAI |
+| AI integration | Spring AI 2.1.1, OpenAI, Google GenAI (optional) |
 | Database | PostgreSQL 16, pgvector; versioned 768-dimensional chunk embeddings |
 | Rate limiting | Redis 7.4 |
 | Frontend | React 19, TypeScript 5.7, Vite 6 |
@@ -297,6 +297,18 @@ Supported role identifiers are `USER`, `ADMIN`, and `SUPER_ADMIN`. The service a
 | `/actuator/info` | Public |
 | `/actuator/metrics` | `SUPER_ADMIN` |
 | `/actuator/prometheus` | `SUPER_ADMIN` |
+
+## Continuous Integration
+
+GitHub Actions validates changes through three jobs:
+
+- **Backend:** Java 21, PostgreSQL pgvector test image, and Maven `verify` (including the backend test suite).
+- **Frontend:** Node.js, `npm ci`, TypeScript checks, and the Vite production build.
+- **Windows wrapper:** verifies Maven Wrapper bootstrap and distribution checksum on Windows.
+
+The workflow runs on pushes to branches and pull requests targeting `main`. The latest verified run for the documentation baseline commit `393d713` passed all three jobs: [GitHub Actions run](https://github.com/srimannarayanavarmaracha/enterprise-rag-ai-copilot/actions/runs/52286444119).
+
+A green CI run confirms the checks configured in this repository; it does not certify an internet-facing production deployment.
 
 ## Local Development Setup
 
