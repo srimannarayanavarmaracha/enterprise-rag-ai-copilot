@@ -3328,3 +3328,55 @@ textarea:focus-visible {
         transition: none !important;
     }
 }
+
+
+/* LUXE 3.0 - OWNED DOCUMENT DELETION */
+.main-area[data-workspace] #knowledge .document-copy {
+    min-width: 0;
+    flex: 1;
+}
+
+.main-area[data-workspace] #knowledge .document-delete-button {
+    flex: 0 0 auto;
+    min-height: 36px;
+    padding: 7px 12px;
+    border: 1px solid rgba(210, 115, 105, 0.28);
+    border-radius: 9px;
+    background: rgba(170, 65, 58, 0.07);
+    color: #d99a90;
+    font: inherit;
+    font-size: 11px;
+    font-weight: 650;
+    cursor: pointer;
+    transition: background 160ms ease, border-color 160ms ease, color 160ms ease;
+}
+
+.main-area[data-workspace] #knowledge .document-delete-button:hover:not(:disabled) {
+    border-color: rgba(210, 115, 105, 0.58);
+    background: rgba(170, 65, 58, 0.16);
+    color: #f0b4aa;
+}
+
+.main-area[data-workspace] #knowledge .document-delete-button:focus-visible {
+    outline: 2px solid var(--gold-light);
+    outline-offset: 3px;
+}
+
+.main-area[data-workspace] #knowledge .document-delete-button:disabled {
+    opacity: 0.55;
+    cursor: not-allowed;
+}
+
+@media (max-width: 600px) {
+    .main-area[data-workspace] #knowledge .document-delete-button {
+        min-height: 34px;
+        padding: 6px 9px;
+        font-size: 10px;
+    }
+}
+
+@media (prefers-reduced-motion: reduce) {
+    .main-area[data-workspace] #knowledge .document-delete-button {
+        transition: none;
+    }
+}

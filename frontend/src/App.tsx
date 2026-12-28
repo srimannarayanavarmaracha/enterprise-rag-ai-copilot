@@ -111,6 +111,7 @@ export default function App() {
   const [docsLoading, setDocsLoading] = useState(false);
   const [ingestLoading, setIngestLoading] = useState(false);
   const [uploadLoading, setUploadLoading] = useState(false);
+  const [deletingDocumentId, setDeletingDocumentId] = useState<number | null>(null);
   const [chatLoading, setChatLoading] = useState(false);
   const [activeWorkspace, setActiveWorkspace] = useState('overview');
 
@@ -293,6 +294,46 @@ export default function App() {
       setDocsLoading(false);
     }
   }, [authorizedFetch]);
+  async function deleteDocument(doc: KnowledgeDoc) {
+    if (deletingDocumentId !== null) return;
+
+    const confirmed = window.confirm(
+      `Delete "${doc.title}"?\n\nThis permanently removes the document and its indexed chunks. This action cannot be undone.`
+    );
+
+    if (!confirmed) return;
+
+    setError('');
+    setSuccess('');
+    setDeletingDocumentId(doc.id);
+
+    try {
+      const response = await authorizedFetch(
+        `${API_BASE}/api/v1/documents/${doc.id}`,
+        { method: 'DELETE' }
+      );
+
+      if (response.status === 401) return;
+
+      if (response.status === 403) {
+        setError('You do not have permission to delete this document.');
+        return;
+      }
+
+      if (!response.ok) {
+        throw new Error(await getErrorMessage(response));
+      }
+
+      setSuccess(`"${doc.title}" was deleted successfully.`);
+      await loadDocs();
+    } catch (err) {
+      setError(
+        err instanceof Error ? err.message : 'Document deletion failed.'
+      );
+    } finally {
+      setDeletingDocumentId(null);
+    }
+  }
 
   useEffect(() => {
     let active = true;
@@ -953,12 +994,22 @@ export default function App() {
               {docs.map((doc) => (
                 <div className="document-item" key={doc.id}>
                   <div className="document-icon">▤</div>
-                  <div style={{ minWidth: 0, flex: 1 }}>
+                  <div className="document-copy">
                     <div className="document-name" title={doc.title}>{doc.title}</div>
                     <div className="document-meta">
                       {doc.chunkCount} chunks · {formatDate(doc.createdAt)}
                     </div>
                   </div>
+                  <button
+                    type="button"
+                    className="document-delete-button"
+                    onClick={() => deleteDocument(doc)}
+                    disabled={deletingDocumentId !== null}
+                    aria-label={`Delete ${doc.title}`}
+                    title={`Delete ${doc.title}`}
+                  >
+                    {deletingDocumentId === doc.id ? 'Deleting...' : 'Delete'}
+                  </button>
                 </div>
               ))}
             </div>
