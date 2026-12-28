@@ -2,7 +2,7 @@
 
 **Assessment:** hardened local/demo baseline; **not approved for an internet-facing production release**.
 
-**Assessment date:** 2026-12-28  
+**Assessment date:** 2026-12-28
 **Source revision:** [`393d713`](https://github.com/srimannarayanavarmaracha/enterprise-rag-ai-copilot/commit/393d713ed446b0bf228a79e605d5cbca5b3d708e) (`fix(ci): restore PostgreSQL integration test execution`)
 
 This document describes the repository implementation and verification evidence for the source revision above. It does not certify a live production deployment or independently validate production infrastructure, secrets, database state, operational controls, or an organization's compliance requirements.
